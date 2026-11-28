@@ -35,7 +35,9 @@ export async function POST(request: Request) {
   const { username, password, role } = parsed.data;
 
   try {
-    const user = await prisma.user.findUnique({ where: { username } });
+   const user = await prisma.user.findFirst({
+  where: { username: { equals: username, mode: "insensitive" } },
+});
 
     if (!dummyHash) {
       dummyHash = await bcrypt.hash("dummy-password", 12);
