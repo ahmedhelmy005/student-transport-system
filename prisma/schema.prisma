@@ -1,0 +1,140 @@
+// schema.prisma: نظام نقل الطلاب
+// (الـ generator والـ datasource من prisma init، والباقي نماذجنا)
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  MANAGER     // المدير
+  SUPERVISOR  // المشرف
+}
+
+enum ManagerExpenseCategory {
+  COMPANY  // مصروفات الشركة
+  BUS      // إيجار الأتوبيسات
+  DRIVER   // أجور السائقين
+  OTHER    // مصروفات أخرى
+}
+
+// ------------------------------------------------------------
+// المستخدمين (المدير + المشرفين)
+// ------------------------------------------------------------
+model User {
+  id           String   @id @default(uuid())
+  name         String                      // الاسم اللي بيظهر (مثلاً: أحمد)
+  username     String   @unique            // اسم الدخول
+  passwordHash String                      // الباسورد مشفّر (bcrypt)، مش نص عادي
+  role         Role
+  isActive     Boolean  @default(true)     // بدل الحذف: نوقف الحساب ونحافظ على بياناته
+  createdAt    DateTime @default(now())
+
+  trips               Trip[]
+  supervisorExpenses  SupervisorExpense[]
+  dailySubmissions    DailySubmission[]
+  managerExpenses     ManagerExpense[]
+}
+
+// ------------------------------------------------------------
+// الإعدادات: صف واحد بس (id = 1) فيه أسعار التذاكر
+// ------------------------------------------------------------
+model Setting {
+  id             Int      @id @default(1)
+  oneWayPrice    Decimal  @default(45) @db.Decimal(10, 2)  // تذكرة ذهاب
+  roundTripPrice Decimal  @default(80) @db.Decimal(10, 2)  // ذهاب وعودة
+  updatedAt      DateTime @updatedAt
+}
+
+// ------------------------------------------------------------
+// الرحلات (بيسجلها المشرف)
+// الـ id بيتولد على الموبايل (UUID) عشان نمنع التكرار
+// ------------------------------------------------------------
+model Trip {
+  id           String   @id                // UUID من الموبايل
+  supervisorId String
+  supervisor   User     @relation(fields: [supervisorId], references: [id])
+
+  bus          String                      // رقم أو اسم الأتوبيس
+  time         String                      // ميعاد الرحلة (زي "06:00 صباحًا")
+  oneWay       Int      @default(0)        // عدد تذاكر الذهاب
+  roundTrip    Int      @default(0)        // عدد تذاكر الذهاب والعودة
+  subscribers  Int      @default(0)        // المشتركين (مش بيدخلوا في الإيراد)
+
+  // الأسعار وقت التسجيل: لو السعر اتغير بعدين، الإيراد القديم ميتغيرش
+  oneWayPriceAtTime    Decimal @db.Decimal(10, 2)
+  roundTripPriceAtTime Decimal @db.Decimal(10, 2)
+
+  // الإيراد بيتحسب في السيرفر، مش من الموبايل
+  totalRevenue    Decimal @db.Decimal(10, 2)
+  totalPassengers Int
+
+  notes     String   @default("")
+  tripDate  DateTime @db.Date              // يوم الرحلة (بتوقيت الموبايل)
+  createdAt DateTime                       // وقت التسجيل الفعلي على الموبايل
+  syncedAt  DateTime @default(now())       // وقت وصولها للسيرفر
+
+  @@index([supervisorId, tripDate])
+  @@index([tripDate])
+}
+
+// ------------------------------------------------------------
+// مصروفات المشرف
+// ------------------------------------------------------------
+model SupervisorExpense {
+  id           String   @id                // UUID من الموبايل
+  supervisorId String
+  supervisor   User     @relation(fields: [supervisorId], references: [id])
+
+  title       String
+  amount      Decimal  @db.Decimal(10, 2)
+  notes       String   @default("")
+  expenseDate DateTime @db.Date
+  createdAt   DateTime
+  syncedAt    DateTime @default(now())
+
+  @@index([supervisorId, expenseDate])
+}
+
+// ------------------------------------------------------------
+// كشف نهاية اليوم: مجرد "علامة" إن المشرف خلّص يومه
+// الإجماليات (الإيراد، المصروفات، الصافي) مش متخزنة هنا،
+// بتتحسب لحظة العرض من رحلات ومصروفات اليوم، فمفيش رقم ثابت
+// ممكن يتفرق عن الباقي.
+// لو في رحلة/مصروف createdAt بتاعه بعد submittedAt،
+// الواجهة تعرض عند المدير "تم التعديل بعد الإرسال".
+// مشرف واحد = كشف واحد في اليوم الواحد
+// ------------------------------------------------------------
+model DailySubmission {
+  id           String   @id @default(uuid())
+  supervisorId String
+  supervisor   User     @relation(fields: [supervisorId], references: [id])
+
+  date        DateTime @db.Date
+  submittedAt DateTime @default(now())
+
+  @@unique([supervisorId, date])           // يمنع إرسال كشفين لنفس اليوم
+  @@index([date])
+}
+
+// ------------------------------------------------------------
+// مصروفات المدير
+// ------------------------------------------------------------
+model ManagerExpense {
+  id          String                 @id @default(uuid())
+  createdById String
+  createdBy   User                   @relation(fields: [createdById], references: [id])
+
+  title       String
+  category    ManagerExpenseCategory
+  amount      Decimal                @db.Decimal(10, 2)
+  expenseDate DateTime               @db.Date
+  notes       String                 @default("")
+  createdAt   DateTime               @default(now())
+
+  @@index([expenseDate])
+}
