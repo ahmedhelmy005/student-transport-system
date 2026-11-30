@@ -138,3 +138,18 @@ model ManagerExpense {
 
   @@index([expenseDate])
 }
+
+ 
+// ------------------------------------------------------------
+// محاولات الدخول الفاشلة (للحماية من تخمين الباسورد)
+// key = "user:<ip>:<username>" أو "ip:<ip>"
+// ------------------------------------------------------------
+model LoginAttempt {
+  id        String   @id @default(uuid())
+  key       String
+  createdAt DateTime @default(now())
+ 
+  @@index([key, createdAt])
+  @@index([createdAt])
+}
+ 

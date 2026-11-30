@@ -25,6 +25,11 @@ const navigation = [
     href: "/owner/expenses",
     icon: "🧾",
   },
+  {
+    name: "الأسعار",
+    href: "/owner/settings",
+    icon: "⚙️",
+  },
 ];
 
 export default function OwnerLayout({

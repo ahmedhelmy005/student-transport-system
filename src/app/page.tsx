@@ -247,7 +247,7 @@ export default function LoginPage() {
         </div>
 
         <p className="mt-6 text-center text-xs text-slate-400">
-          © {new Date().getFullYear()} إدارة النقل
+        © 2027 إدارة النقل
         </p>
       </div>
     </main>
