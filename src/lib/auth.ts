@@ -5,10 +5,15 @@ type AuthResult =
   | { user: { id: string; name: string; role: Role }; error?: undefined }
   | { error: Response; user?: undefined };
 
-// بيتحقق إن المستخدم مسجّل دخول، وحسابه لسه شغال، ودوره هو المطلوب.
+// بيتحقق إن المستخدم مسجّل دخول، وحسابه لسه شغال، ودوره من الأدوار المسموحة.
+// ممكن تبعتله دور واحد: requireRole("MANAGER")
+// أو أكتر من دور: requireRole(["MANAGER", "SUPERVISOR"])
 // بنرجع للداتابيس في كل طلب (مش بنعتمد على الـ cookie بس)،
 // فلو المدير أوقف مشرف، طلباته بتتوقف فوراً.
-export async function requireRole(role: Role): Promise<AuthResult> {
+export async function requireRole(
+  roles: Role | Role[]
+): Promise<AuthResult> {
+  const allowed = Array.isArray(roles) ? roles : [roles];
   const session = await getSession();
 
   if (!session) {
@@ -28,7 +33,7 @@ export async function requireRole(role: Role): Promise<AuthResult> {
     };
   }
 
-  if (user.role !== role) {
+  if (!allowed.includes(user.role)) {
     return {
       error: Response.json({ error: "غير مصرّح لك" }, { status: 403 }),
     };

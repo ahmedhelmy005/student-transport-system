@@ -1,10 +1,6 @@
-
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-
-const ONE_WAY_PRICE = 45;
-const ROUND_TRIP_PRICE = 80;
+import { useEffect, useRef, useState } from "react";
 
 const timeOptions = [
   "06:00 صباحًا",
@@ -16,28 +12,32 @@ const timeOptions = [
   "12:00 ظهرًا",
 ];
 
-type AssistantExpense = {
-  id: number;
-  assistantName: string;
+type Trip = {
+  id: string;
+  bus: string;
+  time: string;
+  oneWay: number;
+  roundTrip: number;
+  subscribers: number;
+  totalPassengers: number;
+  totalRevenue: number;
+  notes: string;
+  createdAt: string;
+};
+
+type Expense = {
+  id: string;
   title: string;
   amount: number;
   notes: string;
-  date: string;
   createdAt: string;
-  submitted: boolean;
 };
 
-type DailySubmission = {
+type Submission = {
   id: string;
-  assistantName: string;
   date: string;
-  tripsCount: number;
-  totalPassengers: number;
-  totalRevenue: number;
-  totalExpenses: number;
-  net: number;
-  expenses: AssistantExpense[];
   submittedAt: string;
+  modifiedAfterSubmit: boolean;
 };
 
 function getLocalDateKey() {
@@ -60,25 +60,71 @@ function getArabicDate(dateKey: string) {
   });
 }
 
-function getItemDate(item: any) {
-  if (item.createdAt) {
-    const date = new Date(item.createdAt);
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    if (!Number.isNaN(date.getTime())) {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
+// بيكلم الـ API. لو النت فصل أو السيرفر رد بخطأ (مثلاً Neon كان نايم)
+// بيحاول مرة تانية. وده آمن لأن الرحلات والمصروفات ليها id بيمنع التكرار.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function request(url: string, init?: RequestInit, retries = 1): Promise<any> {
+  let response: Response;
 
-      return `${year}-${month}-${day}`;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    if (retries > 0) {
+      await wait(1500);
+      return request(url, init, retries - 1);
     }
+
+    throw new Error("مفيش اتصال بالإنترنت، حاول تاني");
   }
 
-  return "";
+  if (response.status === 401) {
+    window.location.href = "/";
+    throw new Error("لازم تسجّل دخول");
+  }
+
+  if (response.status >= 500 && retries > 0) {
+    await wait(1500);
+    return request(url, init, retries - 1);
+  }
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(data.error || "حصلت مشكلة، حاول تاني");
+  }
+
+  return data;
+}
+
+// بيولّد UUID. لو المتصفح مش بيدعم randomUUID (مثلاً صفحة http على الشبكة)
+// بنولّده بطريقة بديلة.
+function newId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function postJson(body: unknown): RequestInit {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
 }
 
 export default function AssistantPage() {
+  // اسم المشرف بييجي من الجلسة (حسابه اللي دخل بيه)
   const [assistantName, setAssistantName] = useState("");
-  const [assistants, setAssistants] = useState<string[]>([]);
+  const [prices, setPrices] = useState({ oneWay: 0, roundTrip: 0 });
+  const [pricesLoaded, setPricesLoaded] = useState(false);
 
   const [bus, setBus] = useState("");
   const [time, setTime] = useState("");
@@ -92,106 +138,87 @@ export default function AssistantPage() {
   const [expenseTitle, setExpenseTitle] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseNotes, setExpenseNotes] = useState("");
-  const [expenses, setExpenses] = useState<AssistantExpense[]>([]);
 
-  // التقارير
-  const [tripReports, setTripReports] = useState<any[]>([]);
-  const [submissions, setSubmissions] = useState<DailySubmission[]>([]);
+  // بيانات اليوم من الداتابيس
+  const [todayTrips, setTodayTrips] = useState<Trip[]>([]);
+  const [todayExpenses, setTodayExpenses] = useState<Expense[]>([]);
+  const [todaySubmission, setTodaySubmission] = useState<Submission | null>(
+    null
+  );
 
   const [today, setToday] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
+
+  // الـ id بيتولد مرة واحدة لكل محاولة حفظ. لو الحفظ فشل والمشرف داس تاني
+  // بنفس البيانات، بنبعت نفس الـ id، فالرحلة متتسجلش مرتين.
+  const pendingTrip = useRef<{ id: string; signature: string } | null>(null);
+  const pendingExpense = useRef<{ id: string; signature: string } | null>(
+    null
+  );
+
+  // بيجيب رحلات ومصروفات وكشف اليوم من الداتابيس
+  async function refreshToday(day: string) {
+    const [tripsData, expensesData, submissionsData] = await Promise.all([
+      request(`/api/trips?date=${day}`),
+      request(`/api/expenses?date=${day}`),
+      request(`/api/submissions?date=${day}`),
+    ]);
+
+    setTodayTrips(tripsData.trips);
+    setTodayExpenses(expensesData.expenses);
+    setTodaySubmission(submissionsData.submissions[0] ?? null);
+  }
 
   useEffect(() => {
-    setToday(getLocalDateKey());
+    const day = getLocalDateKey();
+    setToday(day);
 
-    const loadData = () => {
-      try {
-        const savedAssistants = JSON.parse(
-          localStorage.getItem("assistants") || "[]"
-        );
-
-        setAssistants(
-          Array.isArray(savedAssistants) ? savedAssistants : []
-        );
-
-        const savedName = localStorage.getItem("assistantName");
-
-        if (
-          savedName &&
-          Array.isArray(savedAssistants) &&
-          savedAssistants.includes(savedName)
-        ) {
-          setAssistantName(savedName);
-        }
-
-        setTripReports(
-          JSON.parse(localStorage.getItem("tripReports") || "[]")
-        );
-
-        setExpenses(
-          JSON.parse(localStorage.getItem("assistantExpenses") || "[]")
-        );
-
-        setSubmissions(
-          JSON.parse(
-            localStorage.getItem("assistantDailySubmissions") || "[]"
-          )
-        );
-      } catch {
-        setAssistants([]);
-        setTripReports([]);
-        setExpenses([]);
-        setSubmissions([]);
-      }
-    };
-
-    loadData();
-
-    window.addEventListener("storage", loadData);
-
-    return () => {
-      window.removeEventListener("storage", loadData);
-    };
+    Promise.all([
+      request("/api/auth/me"),
+      request("/api/settings"),
+      refreshToday(day),
+    ])
+      .then(([me, settings]) => {
+        setAssistantName(me.user.name);
+        setPrices({
+          oneWay: settings.oneWayPrice,
+          roundTrip: settings.roundTripPrice,
+        });
+        setPricesLoaded(true);
+      })
+      .catch((error: Error) => setLoadError(error.message));
   }, []);
+
+  async function logout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      window.location.href = "/";
+    }
+  }
+
+  const ready = Boolean(assistantName) && pricesLoaded;
 
   const totalPassengers =
     (Number(oneWay) || 0) +
     (Number(roundTrip) || 0) +
     (Number(subscribers) || 0);
 
-  const totalRevenue = useMemo(() => {
-    return (
-      (Number(oneWay) || 0) * ONE_WAY_PRICE +
-      (Number(roundTrip) || 0) * ROUND_TRIP_PRICE
-    );
-  }, [oneWay, roundTrip]);
-
-  // رحلات المشرف المسجلة اليوم
-  const todayTrips = useMemo(() => {
-    return tripReports.filter(
-      (report) =>
-        report.assistantName === assistantName &&
-        getItemDate(report) === today
-    );
-  }, [tripReports, assistantName, today]);
+  // التحصيل المتوقع للمعاينة بس. الرقم الفعلي بيتحسب في السيرفر وقت الحفظ.
+  const totalRevenue =
+    (Number(oneWay) || 0) * prices.oneWay +
+    (Number(roundTrip) || 0) * prices.roundTrip;
 
   const todayRevenue = todayTrips.reduce(
-    (sum, report) => sum + (Number(report.totalRevenue) || 0),
+    (sum, trip) => sum + trip.totalRevenue,
     0
   );
 
   const todayPassengers = todayTrips.reduce(
-    (sum, report) => sum + (Number(report.totalPassengers) || 0),
+    (sum, trip) => sum + trip.totalPassengers,
     0
   );
-
-  // مصروفات المشرف المسجلة اليوم
-  const todayExpenses = useMemo(() => {
-    return expenses.filter(
-      (expense) =>
-        expense.assistantName === assistantName &&
-        expense.date === today
-    );
-  }, [expenses, assistantName, today]);
 
   const totalExpenses = todayExpenses.reduce(
     (sum, expense) => sum + expense.amount,
@@ -200,15 +227,9 @@ export default function AssistantPage() {
 
   const net = todayRevenue - totalExpenses;
 
-  const todaySubmission = submissions.find(
-    (submission) =>
-      submission.assistantName === assistantName &&
-      submission.date === today
-  );
-
   function handlePreview() {
-    if (!assistantName) {
-      alert("من فضلك اختار اسمك من القائمة");
+    if (!ready) {
+      alert("استنى لحظة، البيانات لسه بتتحمّل");
       return;
     }
 
@@ -236,40 +257,51 @@ export default function AssistantPage() {
       return;
     }
 
-    localStorage.setItem("assistantName", assistantName);
     setShowPreview(true);
   }
 
-  function saveReport() {
+  async function saveReport() {
+    if (saving) return;
+
+    const signature = [bus.trim(), time, oneWay, roundTrip, subscribers, notes]
+      .join("|");
+
+    // بيانات جديدة = id جديد. نفس البيانات (إعادة محاولة) = نفس الـ id
+    if (!pendingTrip.current || pendingTrip.current.signature !== signature) {
+      pendingTrip.current = { id: newId(), signature };
+    }
+
+    setSaving(true);
+
     try {
-      const reports = JSON.parse(
-        localStorage.getItem("tripReports") || "[]"
+      await request(
+        "/api/trips",
+        postJson({
+          id: pendingTrip.current.id,
+          bus: bus.trim(),
+          time,
+          oneWay: Number(oneWay),
+          roundTrip: Number(roundTrip),
+          subscribers: Number(subscribers),
+          notes: notes.trim(),
+          tripDate: getLocalDateKey(),
+          createdAt: new Date().toISOString(),
+        })
       );
 
-      reports.push({
-        id: Date.now(),
-        assistantName,
-        trip: `رحلة ${bus}`,
-        bus: bus.trim(),
-        time,
-        oneWay: Number(oneWay),
-        roundTrip: Number(roundTrip),
-        subscribers: Number(subscribers),
-        totalPassengers,
-        totalRevenue,
-        notes,
-        date: new Date().toLocaleDateString("ar-EG"),
-        createdAt: new Date().toISOString(),
-      });
-
-      localStorage.setItem("tripReports", JSON.stringify(reports));
-      setTripReports(reports);
+      pendingTrip.current = null;
+      await refreshToday(getLocalDateKey());
 
       alert("تم حفظ الرحلة بنجاح");
-
       resetForm();
-    } catch {
-      alert("حصلت مشكلة أثناء حفظ الرحلة");
+    } catch (error) {
+      alert(
+        error instanceof Error
+          ? error.message
+          : "حصلت مشكلة أثناء حفظ الرحلة"
+      );
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -284,9 +316,11 @@ export default function AssistantPage() {
   }
 
   // إضافة مصروف جديد
-  function addExpense() {
-    if (!assistantName) {
-      alert("من فضلك اختار اسمك الأول");
+  async function addExpense() {
+    if (saving) return;
+
+    if (!ready) {
+      alert("استنى لحظة، البيانات لسه بتتحمّل");
       return;
     }
 
@@ -302,69 +336,77 @@ export default function AssistantPage() {
       return;
     }
 
-    if (todaySubmission) {
-      alert("تم إرسال كشف اليوم للمدير بالفعل");
-      return;
+    const signature = [expenseTitle.trim(), amount, expenseNotes.trim()].join(
+      "|"
+    );
+
+    if (
+      !pendingExpense.current ||
+      pendingExpense.current.signature !== signature
+    ) {
+      pendingExpense.current = { id: newId(), signature };
     }
 
+    setSaving(true);
+
     try {
-      const savedExpenses = JSON.parse(
-        localStorage.getItem("assistantExpenses") || "[]"
+      await request(
+        "/api/expenses",
+        postJson({
+          id: pendingExpense.current.id,
+          title: expenseTitle.trim(),
+          amount,
+          notes: expenseNotes.trim(),
+          expenseDate: getLocalDateKey(),
+          createdAt: new Date().toISOString(),
+        })
       );
 
-      const newExpense: AssistantExpense = {
-        id: Date.now(),
-        assistantName,
-        title: expenseTitle.trim(),
-        amount,
-        notes: expenseNotes.trim(),
-        date: today,
-        createdAt: new Date().toISOString(),
-        submitted: false,
-      };
-
-      const updatedExpenses = [...savedExpenses, newExpense];
-
-      localStorage.setItem(
-        "assistantExpenses",
-        JSON.stringify(updatedExpenses)
-      );
-
-      setExpenses(updatedExpenses);
+      pendingExpense.current = null;
+      await refreshToday(getLocalDateKey());
 
       setExpenseTitle("");
       setExpenseAmount("");
       setExpenseNotes("");
 
       alert("تم تسجيل المصروف بنجاح");
-    } catch {
-      alert("حصلت مشكلة أثناء حفظ المصروف");
+    } catch (error) {
+      alert(
+        error instanceof Error
+          ? error.message
+          : "حصلت مشكلة أثناء حفظ المصروف"
+      );
+    } finally {
+      setSaving(false);
     }
   }
 
-  // حذف مصروف قبل إرسال كشف اليوم
-  function deleteExpense(expenseId: number) {
-    if (todaySubmission) {
-      alert("لا يمكن تعديل المصروفات بعد إرسال كشف اليوم");
-      return;
+  // حذف مصروف
+  async function deleteExpense(expenseId: string) {
+    if (saving) return;
+
+    if (!window.confirm("متأكد إنك عايز تحذف المصروف ده؟")) return;
+
+    setSaving(true);
+
+    try {
+      await request(`/api/expenses/${expenseId}`, { method: "DELETE" }, 0);
+      await refreshToday(getLocalDateKey());
+    } catch (error) {
+      alert(
+        error instanceof Error ? error.message : "حصلت مشكلة أثناء الحذف"
+      );
+    } finally {
+      setSaving(false);
     }
-
-    const updatedExpenses = expenses.filter(
-      (expense) => expense.id !== expenseId
-    );
-
-    localStorage.setItem(
-      "assistantExpenses",
-      JSON.stringify(updatedExpenses)
-    );
-
-    setExpenses(updatedExpenses);
   }
 
   // تأكيد وإرسال كشف نهاية اليوم
-  function submitDailyReport() {
-    if (!assistantName) {
-      alert("من فضلك اختار اسم المشرف");
+  async function submitDailyReport() {
+    if (saving) return;
+
+    if (!ready) {
+      alert("استنى لحظة، البيانات لسه بتتحمّل");
       return;
     }
 
@@ -373,10 +415,7 @@ export default function AssistantPage() {
       return;
     }
 
-    if (
-      todayTrips.length === 0 &&
-      todayExpenses.length === 0
-    ) {
+    if (todayTrips.length === 0 && todayExpenses.length === 0) {
       alert("لا توجد رحلات أو مصروفات لإرسالها اليوم");
       return;
     }
@@ -390,58 +429,21 @@ export default function AssistantPage() {
 
     if (!confirmed) return;
 
+    setSaving(true);
+
     try {
-      const savedSubmissions = JSON.parse(
-        localStorage.getItem("assistantDailySubmissions") || "[]"
-      );
-
-      const submissionId = `${assistantName}_${today}`;
-
-      const newSubmission: DailySubmission = {
-        id: submissionId,
-        assistantName,
-        date: today,
-        tripsCount: todayTrips.length,
-        totalPassengers: todayPassengers,
-        totalRevenue: todayRevenue,
-        totalExpenses,
-        net,
-        expenses: todayExpenses,
-        submittedAt: new Date().toISOString(),
-      };
-
-      const updatedSubmissions = [
-        ...savedSubmissions.filter(
-          (item: DailySubmission) => item.id !== submissionId
-        ),
-        newSubmission,
-      ];
-
-      // حفظ كشف نهاية اليوم للمدير
-      localStorage.setItem(
-        "assistantDailySubmissions",
-        JSON.stringify(updatedSubmissions)
-      );
-
-      // تحديد المصروفات بأنها أُرسلت
-      const updatedExpenses = expenses.map((expense) =>
-        expense.assistantName === assistantName &&
-        expense.date === today
-          ? { ...expense, submitted: true }
-          : expense
-      );
-
-      localStorage.setItem(
-        "assistantExpenses",
-        JSON.stringify(updatedExpenses)
-      );
-
-      setExpenses(updatedExpenses);
-      setSubmissions(updatedSubmissions);
+      await request("/api/submissions", postJson({ date: getLocalDateKey() }));
+      await refreshToday(getLocalDateKey());
 
       alert("تم تأكيد وإرسال كشف نهاية اليوم بنجاح");
-    } catch {
-      alert("حصلت مشكلة أثناء إرسال كشف اليوم");
+    } catch (error) {
+      alert(
+        error instanceof Error
+          ? error.message
+          : "حصلت مشكلة أثناء إرسال كشف اليوم"
+      );
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -451,6 +453,12 @@ export default function AssistantPage() {
       className="min-h-screen bg-slate-100 p-4 text-slate-800 md:p-8"
     >
       <div className="mx-auto max-w-5xl">
+        {loadError && (
+          <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-600">
+            {loadError}
+          </div>
+        )}
+
         <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="mb-2 text-sm font-medium text-blue-600">
@@ -472,36 +480,21 @@ export default function AssistantPage() {
           </div>
         </header>
 
-        {/* اختيار اسم المشرف */}
-        <section className="mb-6 rounded-3xl bg-white p-5 shadow-sm md:p-7">
-          <h2 className="mb-4 text-xl font-black">بيانات المشرف</h2>
+        {/* بيانات المشرف (من الجلسة) */}
+        <section className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-3xl bg-white p-5 shadow-sm md:p-7">
+          <div>
+            <p className="text-sm text-slate-500">مسجّل دخول باسم</p>
+            <p className="text-xl font-black">
+              {assistantName || "جاري التحميل..."}
+            </p>
+          </div>
 
-          <label className="mb-2 block font-bold">اختار اسمك</label>
-
-          {assistants.length > 0 ? (
-            <select
-              value={assistantName}
-              onChange={(e) => {
-                setAssistantName(e.target.value);
-                localStorage.setItem("assistantName", e.target.value);
-                setShowPreview(false);
-              }}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 outline-none focus:border-blue-500"
-            >
-              <option value="">-- اختار اسمك من القائمة --</option>
-
-              {assistants.map((assistant) => (
-                <option key={assistant} value={assistant}>
-                  {assistant}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-              لا توجد أسماء مساعدين حتى الآن. اطلب من صاحب الشركة إضافة اسمك
-              أولًا من صفحة إدارة المساعدين.
-            </div>
-          )}
+          <button
+            onClick={logout}
+            className="rounded-xl bg-slate-100 px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-200"
+          >
+            تسجيل الخروج
+          </button>
         </section>
 
         {/* بيانات الأتوبيس */}
@@ -586,7 +579,7 @@ export default function AssistantPage() {
               <label className="mb-2 block font-bold">ذهاب فقط</label>
 
               <p className="mb-2 text-xs text-slate-500">
-                سعر التذكرة: {ONE_WAY_PRICE} جنيه
+                سعر التذكرة: {prices.oneWay} جنيه
               </p>
 
               <input
@@ -606,7 +599,7 @@ export default function AssistantPage() {
               <label className="mb-2 block font-bold">ذهاب وعودة</label>
 
               <p className="mb-2 text-xs text-slate-500">
-                سعر التذكرة: {ROUND_TRIP_PRICE} جنيه
+                سعر التذكرة: {prices.roundTrip} جنيه
               </p>
 
               <input
@@ -674,7 +667,7 @@ export default function AssistantPage() {
 
           <button
             onClick={handlePreview}
-            disabled={assistants.length === 0}
+            disabled={!ready}
             className="w-full rounded-xl bg-blue-600 p-4 font-bold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-400"
           >
             مراجعة بيانات الرحلة
@@ -702,6 +695,7 @@ export default function AssistantPage() {
 
               <button
                 onClick={saveReport}
+                disabled={saving}
                 className="mt-4 w-full rounded-xl bg-green-700 p-4 font-bold text-white transition hover:bg-green-800"
               >
                 حفظ الرحلة
@@ -756,7 +750,7 @@ export default function AssistantPage() {
           </div>
 
           {/* إضافة مصروف */}
-          {!todaySubmission && (
+          {assistantName && (
             <div className="mb-6 rounded-2xl border border-slate-200 p-5">
               <h3 className="mb-4 font-black">إضافة مصروف جديد</h3>
 
@@ -808,6 +802,7 @@ export default function AssistantPage() {
 
               <button
                 onClick={addExpense}
+                disabled={saving}
                 className="mt-4 w-full rounded-xl bg-blue-600 p-3 font-bold text-white transition hover:bg-blue-700"
               >
                 إضافة المصروف
@@ -855,7 +850,7 @@ export default function AssistantPage() {
                         {expense.amount} جنيه
                       </p>
 
-                      {!todaySubmission && (
+                      {assistantName && (
                         <button
                           onClick={() => deleteExpense(expense.id)}
                           className="rounded-lg bg-red-50 px-3 py-2 text-sm font-bold text-red-600 hover:bg-red-100"
@@ -908,11 +903,13 @@ export default function AssistantPage() {
             {todaySubmission ? (
               <div className="mt-5 rounded-xl bg-green-900/40 p-4 text-center text-sm font-bold text-green-300">
                 تم إرسال كشف اليوم للمدير بالفعل.
+                {todaySubmission.modifiedAfterSubmit &&
+                  " وفيه بيانات اتسجّلت بعد الإرسال، وهتظهر للمدير."}
               </div>
             ) : (
               <button
                 onClick={submitDailyReport}
-                disabled={!assistantName}
+                disabled={!ready || saving}
                 className="mt-5 w-full rounded-xl bg-green-600 p-4 font-bold text-white transition hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-slate-500"
               >
                 تأكيد وإرسال كشف نهاية اليوم للمدير
@@ -922,7 +919,7 @@ export default function AssistantPage() {
         </section>
 
         <p className="mt-6 text-center text-xs text-slate-400">
-          نظام إدارة نقل الطلاب © 2026
+          نظام إدارة نقل الطلاب © 2027
         </p>
       </div>
     </main>

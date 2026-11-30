@@ -1,34 +1,9 @@
-
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
 
-type AssistantExpense = {
-  id: number;
-  assistantName: string;
-  title: string;
-  amount: number;
-  notes: string;
-  date: string;
-  createdAt: string;
-  submitted: boolean;
-};
-
-type DailySubmission = {
-  id: string;
-  assistantName: string;
-  date: string;
-  tripsCount: number;
-  totalPassengers: number;
-  totalRevenue: number;
-  totalExpenses: number;
-  net: number;
-  expenses: AssistantExpense[];
-  submittedAt: string;
-};
-
 type ManagerExpense = {
-  id: number;
+  id: string;
   title: string;
   category: "company" | "bus" | "driver" | "other";
   amount: number;
@@ -37,14 +12,33 @@ type ManagerExpense = {
   createdAt: string;
 };
 
-type TripReport = {
-  id: number;
-  assistantName: string;
+// كشف مشرف في يوم معين (الإجماليات بتتحسب في السيرفر)
+type DailySubmission = {
+  id: string;
+  supervisorId: string;
+  supervisorName: string;
+  date: string;
+  submittedAt: string;
+  tripsCount: number;
+  totalPassengers: number;
   totalRevenue: number;
-  createdAt?: string;
+  totalExpenses: number;
+  net: number;
+  modifiedAfterSubmit: boolean;
 };
 
-const MANAGER_EXPENSES_KEY = "managerExpenses";
+type SupervisorExpense = {
+  id: string;
+  supervisorId: string;
+  supervisorName: string;
+  title: string;
+  amount: number;
+  notes: string;
+};
+
+type Trip = {
+  totalRevenue: number;
+};
 
 const categories = [
   { value: "company", label: "مصروفات الشركة" },
@@ -53,26 +47,15 @@ const categories = [
   { value: "other", label: "مصروفات أخرى" },
 ] as const;
 
-function getTodayKey() {
-  const now = new Date();
-
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-    2,
-    "0"
-  )}-${String(now.getDate()).padStart(2, "0")}`;
-}
-
-function getDateFromTimestamp(value?: string) {
-  if (!value) return "";
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) return "";
-
+function toDateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
     2,
     "0"
   )}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function getTodayKey() {
+  return toDateKey(new Date());
 }
 
 function formatDate(dateKey: string) {
@@ -94,12 +77,69 @@ function getCategoryLabel(category: ManagerExpense["category"]) {
   return categories.find((item) => item.value === category)?.label || category;
 }
 
+// بيكلم الـ API. لو النت فصل أو السيرفر رد بخطأ (مثلاً Neon كان نايم)
+// بيحاول مرة تانية.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function request(url: string, init?: RequestInit, retries = 1): Promise<any> {
+  let response: Response;
+
+  try {
+    response = await fetch(url, init);
+  } catch {
+    if (retries > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return request(url, init, retries - 1);
+    }
+
+    throw new Error("مفيش اتصال بالإنترنت، حاول تاني");
+  }
+
+  if (response.status === 401) {
+    window.location.href = "/";
+    throw new Error("لازم تسجّل دخول");
+  }
+
+  if (response.status >= 500 && retries > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return request(url, init, retries - 1);
+  }
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(data.error || "حصلت مشكلة، حاول تاني");
+  }
+
+  return data;
+}
+
+// بيولّد UUID (مع بديل لو المتصفح مش بيدعم randomUUID)
+function newId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export default function OwnerExpensesPage() {
-  const [submissions, setSubmissions] = useState<DailySubmission[]>([]);
-  const [tripReports, setTripReports] = useState<TripReport[]>([]);
-  const [managerExpenses, setManagerExpenses] = useState<ManagerExpense[]>([]);
+  const [dailySubmissions, setDailySubmissions] = useState<DailySubmission[]>(
+    []
+  );
+  const [supervisorExpenses, setSupervisorExpenses] = useState<
+    SupervisorExpense[]
+  >([]);
+  const [dailyTrips, setDailyTrips] = useState<Trip[]>([]);
+  const [dailyManagerExpenses, setDailyManagerExpenses] = useState<
+    ManagerExpense[]
+  >([]);
 
   const [selectedDate, setSelectedDate] = useState(getTodayKey());
+  const [reloadKey, setReloadKey] = useState(0);
 
   const [title, setTitle] = useState("");
   const [category, setCategory] =
@@ -108,106 +148,82 @@ export default function OwnerExpensesPage() {
   const [expenseDate, setExpenseDate] = useState(getTodayKey());
   const [notes, setNotes] = useState("");
 
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
+
+  // بنحمّل بيانات اليوم المحدد من الداتابيس
   useEffect(() => {
-    const loadData = () => {
-      try {
-        const savedSubmissions = JSON.parse(
-          localStorage.getItem("assistantDailySubmissions") || "[]"
-        );
+    let cancelled = false;
 
-        const savedReports = JSON.parse(
-          localStorage.getItem("tripReports") || "[]"
-        );
+    Promise.all([
+      request(`/api/submissions?date=${selectedDate}`),
+      request(`/api/expenses?date=${selectedDate}`),
+      request(`/api/trips?date=${selectedDate}`),
+      request(`/api/manager-expenses?date=${selectedDate}`),
+    ])
+      .then(([submissionsData, expensesData, tripsData, managerData]) => {
+        if (cancelled) return;
 
-        const savedManagerExpenses = JSON.parse(
-          localStorage.getItem(MANAGER_EXPENSES_KEY) || "[]"
-        );
-
-        setSubmissions(
-          Array.isArray(savedSubmissions) ? savedSubmissions : []
-        );
-
-        setTripReports(Array.isArray(savedReports) ? savedReports : []);
-
-        setManagerExpenses(
-          Array.isArray(savedManagerExpenses) ? savedManagerExpenses : []
-        );
-      } catch {
-        setSubmissions([]);
-        setTripReports([]);
-        setManagerExpenses([]);
-      }
-    };
-
-    loadData();
-
-    window.addEventListener("storage", loadData);
+        setDailySubmissions(submissionsData.submissions);
+        setSupervisorExpenses(expensesData.expenses);
+        setDailyTrips(tripsData.trips);
+        setDailyManagerExpenses(managerData.expenses);
+        setLoadError("");
+      })
+      .catch((error: Error) => {
+        if (!cancelled) setLoadError(error.message);
+      });
 
     return () => {
-      window.removeEventListener("storage", loadData);
+      cancelled = true;
     };
-  }, []);
+  }, [selectedDate, reloadKey]);
 
-  // التواريخ المتاحة في التقارير والمصروفات
+  // التواريخ المتاحة للاختيار: آخر 60 يوم
   const availableDates = useMemo(() => {
-    const dates = new Set<string>();
+    const dates: string[] = [];
+    const now = new Date();
 
-    submissions.forEach((item) => {
-      if (item.date) dates.add(item.date);
-    });
+    for (let i = 0; i < 60; i += 1) {
+      const date = new Date(now);
+      date.setDate(now.getDate() - i);
+      dates.push(toDateKey(date));
+    }
 
-    tripReports.forEach((item) => {
-      const date = getDateFromTimestamp(item.createdAt);
-      if (date) dates.add(date);
-    });
+    if (!dates.includes(selectedDate)) dates.push(selectedDate);
 
-    managerExpenses.forEach((item) => {
-      if (item.date) dates.add(item.date);
-    });
-
-    dates.add(getTodayKey());
-
-    return Array.from(dates).sort((a, b) => b.localeCompare(a));
-  }, [submissions, tripReports, managerExpenses]);
+    return dates.sort((a, b) => b.localeCompare(a));
+  }, [selectedDate]);
 
   // إيرادات اليوم من الرحلات المسجلة
-  const dailyRevenue = useMemo(() => {
-    return tripReports
-      .filter(
-        (report) => getDateFromTimestamp(report.createdAt) === selectedDate
-      )
-      .reduce(
-        (sum, report) => sum + (Number(report.totalRevenue) || 0),
-        0
-      );
-  }, [tripReports, selectedDate]);
+  const dailyRevenue = dailyTrips.reduce(
+    (sum, trip) => sum + (Number(trip.totalRevenue) || 0),
+    0
+  );
 
-  // كشوف المساعدين المرسلة في التاريخ المحدد
-  const dailySubmissions = useMemo(() => {
-    return submissions.filter((item) => item.date === selectedDate);
-  }, [submissions, selectedDate]);
+  // مصروفات المشرفين اللي بعتوا كشف اليوم بس (زي النظام القديم)
+  const submittedSupervisorIds = new Set(
+    dailySubmissions.map((item) => item.supervisorId)
+  );
 
-  // مصروفات المساعدين من الكشوف المرسلة فقط
-  const assistantExpenses = useMemo(() => {
-    return dailySubmissions.flatMap((submission) =>
-      Array.isArray(submission.expenses)
-        ? submission.expenses.map((expense) => ({
-            ...expense,
-            assistantName: expense.assistantName || submission.assistantName,
-          }))
-        : []
-    );
-  }, [dailySubmissions]);
+  const assistantExpenses = supervisorExpenses
+    .filter((expense) => submittedSupervisorIds.has(expense.supervisorId))
+    .map((expense) => ({
+      id: expense.id,
+      assistantName: expense.supervisorName,
+      title: expense.title,
+      amount: expense.amount,
+      notes: expense.notes,
+    }));
 
   const assistantExpensesTotal = dailySubmissions.reduce(
     (sum, item) => sum + (Number(item.totalExpenses) || 0),
     0
   );
 
-  // مصروفات المدير في التاريخ المحدد
-  const dailyManagerExpenses = useMemo(() => {
-    return managerExpenses.filter((item) => item.date === selectedDate);
-  }, [managerExpenses, selectedDate]);
+  const hasLateChanges = dailySubmissions.some(
+    (item) => item.modifiedAfterSubmit
+  );
 
   const companyExpensesTotal = dailyManagerExpenses
     .filter((item) => item.category === "company")
@@ -234,7 +250,9 @@ export default function OwnerExpensesPage() {
 
   const netProfit = dailyRevenue - allExpensesTotal;
 
-  function saveManagerExpense() {
+  async function saveManagerExpense() {
+    if (saving) return;
+
     const cleanTitle = title.trim();
     const parsedAmount = Number(amount);
 
@@ -257,48 +275,58 @@ export default function OwnerExpensesPage() {
       return;
     }
 
-    const newExpense: ManagerExpense = {
-      id: Date.now(),
-      title: cleanTitle,
-      category,
-      amount: parsedAmount,
-      date: expenseDate,
-      notes: notes.trim(),
-      createdAt: new Date().toISOString(),
-    };
-
-    const updated = [...managerExpenses, newExpense];
+    setSaving(true);
 
     try {
-      localStorage.setItem(
-        MANAGER_EXPENSES_KEY,
-        JSON.stringify(updated)
-      );
+      await request("/api/manager-expenses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: newId(),
+          title: cleanTitle,
+          category,
+          amount: parsedAmount,
+          expenseDate,
+          notes: notes.trim(),
+        }),
+      });
 
-      setManagerExpenses(updated);
       setSelectedDate(expenseDate);
+      setReloadKey((key) => key + 1);
 
       setTitle("");
       setAmount("");
       setNotes("");
 
       alert("تم تسجيل المصروف بنجاح");
-    } catch {
-      alert("حصلت مشكلة أثناء حفظ المصروف");
+    } catch (error) {
+      alert(
+        error instanceof Error
+          ? error.message
+          : "حصلت مشكلة أثناء حفظ المصروف"
+      );
+    } finally {
+      setSaving(false);
     }
   }
 
-  function deleteManagerExpense(id: number) {
+  async function deleteManagerExpense(id: string) {
+    if (saving) return;
+
     if (!confirm("هل أنت متأكد من حذف المصروف؟")) return;
 
-    const updated = managerExpenses.filter((item) => item.id !== id);
+    setSaving(true);
 
-    localStorage.setItem(
-      MANAGER_EXPENSES_KEY,
-      JSON.stringify(updated)
-    );
-
-    setManagerExpenses(updated);
+    try {
+      await request(`/api/manager-expenses/${id}`, { method: "DELETE" }, 0);
+      setReloadKey((key) => key + 1);
+    } catch (error) {
+      alert(
+        error instanceof Error ? error.message : "حصلت مشكلة أثناء الحذف"
+      );
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -327,6 +355,19 @@ export default function OwnerExpensesPage() {
             العودة للوحة التحكم
           </a>
         </header>
+
+        {loadError && (
+          <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-600">
+            {loadError}
+          </div>
+        )}
+
+        {hasLateChanges && (
+          <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+            في رحلات أو مصروفات اتسجّلت بعد إرسال بعض الكشوف في اليوم ده. الأرقام
+            المعروضة محدّثة وفيها كل حاجة.
+          </div>
+        )}
 
         {/* اختيار التاريخ */}
         <section className="mb-6 rounded-2xl bg-white p-5 shadow-sm">
@@ -514,6 +555,7 @@ export default function OwnerExpensesPage() {
 
           <button
             onClick={saveManagerExpense}
+            disabled={saving}
             className="mt-5 w-full rounded-xl bg-blue-600 p-4 font-bold text-white hover:bg-blue-700"
           >
             حفظ المصروف
@@ -610,7 +652,7 @@ export default function OwnerExpensesPage() {
         </section>
 
         <p className="mt-6 text-center text-xs text-slate-400">
-          نظام إدارة نقل الطلاب © 2026
+          نظام إدارة نقل الطلاب © 2027
         </p>
       </div>
     </main>
