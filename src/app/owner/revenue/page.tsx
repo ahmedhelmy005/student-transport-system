@@ -2,7 +2,17 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-type ReportTotals = {
+type DaySummary = {
+  date: string;
+  trips: number;
+  oneWay: number;
+  roundTrip: number;
+  subscribers: number;
+  passengers: number;
+  revenue: number;
+};
+
+type Totals = {
   revenue: number;
   oneWay: number;
   roundTrip: number;
@@ -11,65 +21,43 @@ type ReportTotals = {
   trips: number;
 };
 
-type TripReport = {
-  assistantName?: string;
-  trip?: string;
-  bus?: string;
-  time?: string;
-  oneWay?: number;
-  roundTrip?: number;
-  subscribers?: number;
-  totalPassengers?: number;
-  totalRevenue?: number;
-  date?: string;
-  createdAt?: string;
-  [key: string]: unknown;
+type Trip = {
+  id: string;
+  supervisorName: string;
+  bus: string;
+  time: string;
+  oneWay: number;
+  roundTrip: number;
+  subscribers: number;
+  totalPassengers: number;
+  totalRevenue: number;
+  notes: string;
+  createdAt: string;
 };
 
-const STORAGE_KEY = "tripReports";
+const emptyTotals: Totals = {
+  revenue: 0,
+  oneWay: 0,
+  roundTrip: 0,
+  subscribers: 0,
+  passengers: 0,
+  trips: 0,
+};
 
-function toEnglishDigits(value: string) {
-  return value.replace(/[٠-٩]/g, (digit) =>
-    String("٠١٢٣٤٥٦٧٨٩".indexOf(digit))
+function sumDays(days: DaySummary[]): Totals {
+  const totals = days.reduce<Totals>(
+    (acc, day) => ({
+      revenue: acc.revenue + day.revenue,
+      oneWay: acc.oneWay + day.oneWay,
+      roundTrip: acc.roundTrip + day.roundTrip,
+      subscribers: acc.subscribers + day.subscribers,
+      passengers: acc.passengers + day.passengers,
+      trips: acc.trips + day.trips,
+    }),
+    emptyTotals
   );
-}
 
-function getDateKey(report: TripReport): string {
-  const rawDate = toEnglishDigits(
-    String(report.date || report.createdAt || "")
-  )
-    .replace(/[\u200e\u200f]/g, "")
-    .trim();
-
-  if (!rawDate) return "";
-
-  const isoMatch = rawDate.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-
-  if (isoMatch) {
-    const [, year, month, day] = isoMatch;
-
-    return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
-  }
-
-  const localMatch = rawDate.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
-
-  if (localMatch) {
-    const [, day, month, year] = localMatch;
-
-    return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
-  }
-
-  const parsed = new Date(rawDate);
-
-  if (!Number.isNaN(parsed.getTime())) {
-    return [
-      parsed.getFullYear(),
-      String(parsed.getMonth() + 1).padStart(2, "0"),
-      String(parsed.getDate()).padStart(2, "0"),
-    ].join("-");
-  }
-
-  return "";
+  return { ...totals, revenue: Math.round(totals.revenue * 100) / 100 };
 }
 
 function getTodayKey() {
@@ -87,7 +75,7 @@ function formatMoney(value: number) {
 }
 
 function formatDate(dateKey: string) {
-  if (!dateKey || dateKey === "غير محدد") {
+  if (!dateKey) {
     return "تاريخ غير محدد";
   }
 
@@ -101,6 +89,55 @@ function formatDate(dateKey: string) {
     month: "long",
     year: "numeric",
   })}`;
+}
+
+function formatDateTime(value: string) {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toLocaleString("ar-EG", {
+    day: "numeric",
+    month: "long",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+// بيكلم الـ API. لو النت فصل أو السيرفر رد بخطأ (مثلاً Neon كان نايم)
+// بيحاول مرة تانية.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function request(url: string, init?: RequestInit, retries = 1): Promise<any> {
+  let response: Response;
+
+  try {
+    response = await fetch(url, init);
+  } catch {
+    if (retries > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return request(url, init, retries - 1);
+    }
+
+    throw new Error("مفيش اتصال بالإنترنت، حاول تاني");
+  }
+
+  if (response.status === 401) {
+    window.location.href = "/";
+    throw new Error("لازم تسجّل دخول");
+  }
+
+  if (response.status >= 500 && retries > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return request(url, init, retries - 1);
+  }
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(data.error || "حصلت مشكلة، حاول تاني");
+  }
+
+  return data;
 }
 
 function StatCard({
@@ -124,9 +161,7 @@ function StatCard({
         </span>
       </div>
 
-      <h2 className="mt-4 text-2xl font-bold text-slate-800">
-        {value}
-      </h2>
+      <h2 className="mt-4 text-2xl font-bold text-slate-800">{value}</h2>
 
       <p className="mt-2 text-xs text-slate-400">{subtitle}</p>
     </div>
@@ -138,222 +173,122 @@ function DetailValue({
   value,
 }: {
   label: string;
-  value: unknown;
+  value: string | number | null | undefined;
 }) {
   if (value === undefined || value === null || value === "") {
     return null;
   }
-
-  const display =
-    typeof value === "object"
-      ? JSON.stringify(value, null, 2)
-      : String(value);
 
   return (
     <div className="rounded-xl bg-white p-3">
       <p className="mb-1 text-xs text-slate-500">{label}</p>
 
       <p className="whitespace-pre-wrap break-words text-sm font-semibold text-slate-800">
-        {display}
+        {String(value)}
       </p>
     </div>
   );
 }
 
 export default function RevenuePage() {
-  const [reports, setReports] = useState<TripReport[]>([]);
+  const [days, setDays] = useState<DaySummary[]>([]);
+  const [todayKey, setTodayKey] = useState("");
   const [selectedMonth, setSelectedMonth] = useState("all");
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
+  const [tripsByDate, setTripsByDate] = useState<Record<string, Trip[]>>({});
+  const [loadingDate, setLoadingDate] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [detailsError, setDetailsError] = useState("");
 
-  useEffect(() => {
+  async function loadSummary() {
+    setError("");
+    setLoading(true);
+
     try {
-      const savedReports = localStorage.getItem(STORAGE_KEY);
+      const data = await request("/api/revenue");
 
-      if (savedReports) {
-        const parsed = JSON.parse(savedReports);
-
-        setReports(Array.isArray(parsed) ? parsed : []);
-      }
-    } catch (error) {
-      console.error("Error reading trip reports:", error);
-      setReports([]);
+      setTodayKey(getTodayKey());
+      setDays(data.days ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "حصلت مشكلة، حاول تاني");
     } finally {
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadSummary();
   }, []);
 
-  const todayKey = getTodayKey();
+  async function toggleDay(date: string) {
+    setDetailsError("");
+
+    if (expandedDate === date) {
+      setExpandedDate(null);
+      return;
+    }
+
+    setExpandedDate(date);
+
+    // لو رحلات اليوم اتجابت قبل كده منجيبهاش تاني
+    if (tripsByDate[date]) return;
+
+    setLoadingDate(date);
+
+    try {
+      const data = await request(`/api/trips?date=${date}`);
+      const trips: Trip[] = data.trips ?? [];
+
+      // الأقدم الأول عشان "الرحلة 1" تبقى أول رحلة في اليوم
+      trips.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+      setTripsByDate((current) => ({ ...current, [date]: trips }));
+    } catch (err) {
+      setDetailsError(
+        err instanceof Error ? err.message : "حصلت مشكلة، حاول تاني"
+      );
+    } finally {
+      setLoadingDate(null);
+    }
+  }
+
   const currentMonth = todayKey.slice(0, 7);
 
-  const reportsWithDates = useMemo(
+  const allTotals = useMemo(() => sumDays(days), [days]);
+
+  const todayTotals = useMemo(
+    () => sumDays(days.filter((day) => day.date === todayKey)),
+    [days, todayKey]
+  );
+
+  const monthTotals = useMemo(
+    () => sumDays(days.filter((day) => day.date.startsWith(currentMonth))),
+    [days, currentMonth]
+  );
+
+  const availableMonths = useMemo(
     () =>
-      reports.map((report, index) => ({
-        ...report,
-        dateKey: getDateKey(report),
-        reportIndex: index,
-      })),
-    [reports]
-  );
-
-  const todayReports = reportsWithDates.filter(
-    (report) => report.dateKey === todayKey
-  );
-
-  const monthReports = reportsWithDates.filter((report) =>
-    report.dateKey.startsWith(currentMonth)
-  );
-
-  const allTotals = useMemo(
-    () =>
-      reports.reduce<ReportTotals>(
-        (totals, report) => ({
-          revenue:
-            totals.revenue + Number(report.totalRevenue || 0),
-
-          oneWay:
-            totals.oneWay + Number(report.oneWay || 0),
-
-          roundTrip:
-            totals.roundTrip + Number(report.roundTrip || 0),
-
-          subscribers:
-            totals.subscribers + Number(report.subscribers || 0),
-
-          passengers:
-            totals.passengers +
-            Number(
-              report.totalPassengers ??
-                Number(report.oneWay || 0) +
-                  Number(report.roundTrip || 0) +
-                  Number(report.subscribers || 0)
-            ),
-
-          trips: totals.trips + 1,
-        }),
-        {
-          revenue: 0,
-          oneWay: 0,
-          roundTrip: 0,
-          subscribers: 0,
-          passengers: 0,
-          trips: 0,
-        }
+      Array.from(new Set(days.map((day) => day.date.slice(0, 7)))).sort(
+        (a, b) => b.localeCompare(a)
       ),
-    [reports]
+    [days]
   );
 
-  const todayRevenue = todayReports.reduce(
-    (sum, report) =>
-      sum + Number(report.totalRevenue || 0),
-    0
+  const dailyReports = useMemo(
+    () =>
+      selectedMonth === "all"
+        ? days
+        : days.filter((day) => day.date.startsWith(selectedMonth)),
+    [days, selectedMonth]
   );
 
-  const monthRevenue = monthReports.reduce(
-    (sum, report) =>
-      sum + Number(report.totalRevenue || 0),
-    0
-  );
-
-  const availableMonths = useMemo(() => {
-    const months = Array.from(
-      new Set(
-        reportsWithDates
-          .map((report) => report.dateKey.slice(0, 7))
-          .filter(Boolean)
-      )
-    );
-
-    return months.sort((a, b) => b.localeCompare(a));
-  }, [reportsWithDates]);
-
-  const filteredReports =
-    selectedMonth === "all"
-      ? reportsWithDates
-      : reportsWithDates.filter((report) =>
-          report.dateKey.startsWith(selectedMonth)
-        );
-
-  const dailyReports = useMemo(() => {
-    const grouped: Record<
-      string,
-      {
-        date: string;
-        trips: typeof filteredReports;
-        oneWay: number;
-        roundTrip: number;
-        subscribers: number;
-        passengers: number;
-        revenue: number;
-      }
-    > = {};
-
-    filteredReports.forEach((report) => {
-      const date = report.dateKey || "غير محدد";
-
-      if (!grouped[date]) {
-        grouped[date] = {
-          date,
-          trips: [],
-          oneWay: 0,
-          roundTrip: 0,
-          subscribers: 0,
-          passengers: 0,
-          revenue: 0,
-        };
-      }
-
-      grouped[date].trips.push(report);
-
-      grouped[date].oneWay += Number(report.oneWay || 0);
-
-      grouped[date].roundTrip += Number(report.roundTrip || 0);
-
-      grouped[date].subscribers += Number(report.subscribers || 0);
-
-      grouped[date].passengers += Number(
-        report.totalPassengers ??
-          Number(report.oneWay || 0) +
-            Number(report.roundTrip || 0) +
-            Number(report.subscribers || 0)
-      );
-
-      grouped[date].revenue += Number(report.totalRevenue || 0);
-    });
-
-    return Object.values(grouped).sort((a, b) =>
-      b.date.localeCompare(a.date)
-    );
-  }, [filteredReports]);
-
-  const filteredTotals = dailyReports.reduce<ReportTotals>(
-    (totals, day) => ({
-      trips: totals.trips + day.trips.length,
-      oneWay: totals.oneWay + day.oneWay,
-      roundTrip: totals.roundTrip + day.roundTrip,
-      subscribers: totals.subscribers + day.subscribers,
-      passengers: totals.passengers + day.passengers,
-      revenue: totals.revenue + day.revenue,
-    }),
-    {
-      trips: 0,
-      oneWay: 0,
-      roundTrip: 0,
-      subscribers: 0,
-      passengers: 0,
-      revenue: 0,
-    }
-  );
+  const filteredTotals = useMemo(() => sumDays(dailyReports), [dailyReports]);
 
   return (
-    <div
-      dir="rtl"
-      className="min-h-screen bg-slate-50 text-slate-800"
-    >
+    <div dir="rtl" className="min-h-screen bg-slate-50 text-slate-800">
       <div className="flex min-h-screen">
-        {/* القائمة الجانبية */}
-       
-
         {/* المحتوى */}
         <main className="min-w-0 flex-1 p-4 md:p-8">
           <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
@@ -379,21 +314,33 @@ export default function RevenuePage() {
             <div className="rounded-2xl bg-white p-10 text-center text-slate-500">
               جاري تحميل التقارير...
             </div>
+          ) : error ? (
+            <div className="rounded-2xl bg-white p-10 text-center">
+              <p className="font-semibold text-red-600">{error}</p>
+
+              <button
+                type="button"
+                onClick={loadSummary}
+                className="mt-4 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+              >
+                إعادة المحاولة
+              </button>
+            </div>
           ) : (
             <>
               {/* ملخص الإيرادات */}
               <div className="mb-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 <StatCard
                   title="إيرادات اليوم"
-                  value={formatMoney(todayRevenue)}
-                  subtitle={`عدد الرحلات: ${todayReports.length}`}
+                  value={formatMoney(todayTotals.revenue)}
+                  subtitle={`عدد الرحلات: ${todayTotals.trips}`}
                   icon="💵"
                 />
 
                 <StatCard
                   title="إيرادات الشهر الحالي"
-                  value={formatMoney(monthRevenue)}
-                  subtitle={`عدد الرحلات: ${monthReports.length}`}
+                  value={formatMoney(monthTotals.revenue)}
+                  subtitle={`عدد الرحلات: ${monthTotals.trips}`}
                   icon="📅"
                 />
 
@@ -446,9 +393,7 @@ export default function RevenuePage() {
               <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 p-5">
                   <div>
-                    <h2 className="text-xl font-bold">
-                      تقارير كل الأيام
-                    </h2>
+                    <h2 className="text-xl font-bold">تقارير كل الأيام</h2>
 
                     <p className="mt-1 text-sm text-slate-500">
                       اختار اليوم لعرض مواعيد الرحلات وكل تفاصيلها
@@ -457,9 +402,7 @@ export default function RevenuePage() {
 
                   <select
                     value={selectedMonth}
-                    onChange={(event) =>
-                      setSelectedMonth(event.target.value)
-                    }
+                    onChange={(event) => setSelectedMonth(event.target.value)}
                     className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-blue-500"
                   >
                     <option value="all">كل الأيام</option>
@@ -521,12 +464,10 @@ export default function RevenuePage() {
                   <div className="divide-y divide-slate-100">
                     {dailyReports.map((day) => {
                       const isExpanded = expandedDate === day.date;
+                      const trips = tripsByDate[day.date];
 
                       return (
-                        <div
-                          key={day.date}
-                          className="p-4 md:p-5"
-                        >
+                        <div key={day.date} className="p-4 md:p-5">
                           {/* ملخص اليوم */}
                           <div className="flex flex-wrap items-center justify-between gap-4">
                             <div>
@@ -535,7 +476,7 @@ export default function RevenuePage() {
                               </h3>
 
                               <p className="mt-1 text-sm text-slate-500">
-                                {day.trips.length.toLocaleString("ar-EG")} رحلة
+                                {day.trips.toLocaleString("ar-EG")} رحلة
                                 {" · "}
                                 {day.passengers.toLocaleString("ar-EG")} طالب
                               </p>
@@ -553,44 +494,47 @@ export default function RevenuePage() {
 
                             <button
                               type="button"
-                              onClick={() =>
-                                setExpandedDate(
-                                  isExpanded ? null : day.date
-                                )
-                              }
-                              className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+                              onClick={() => toggleDay(day.date)}
+                              disabled={loadingDate === day.date}
+                              className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
                             >
-                              {isExpanded
-                                ? "إخفاء التفاصيل"
-                                : "عرض التفاصيل"}
+                              {loadingDate === day.date
+                                ? "جاري التحميل..."
+                                : isExpanded
+                                  ? "إخفاء التفاصيل"
+                                  : "عرض التفاصيل"}
                             </button>
                           </div>
 
                           {/* تفاصيل رحلات اليوم */}
                           {isExpanded && (
                             <div className="mt-5 space-y-4">
-                              {day.trips.length === 0 ? (
+                              {detailsError && !trips ? (
+                                <p className="rounded-xl bg-red-50 p-4 text-sm text-red-600">
+                                  {detailsError}
+                                </p>
+                              ) : !trips ? (
+                                <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
+                                  جاري تحميل رحلات اليوم...
+                                </p>
+                              ) : trips.length === 0 ? (
                                 <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
                                   مفيش رحلات مسجلة في اليوم ده.
                                 </p>
                               ) : (
-                                day.trips.map((trip, tripNumber) => (
+                                trips.map((trip, tripNumber) => (
                                   <article
-                                    key={`${day.date}-${trip.reportIndex}`}
+                                    key={trip.id}
                                     className="rounded-2xl border border-slate-200 bg-slate-50 p-4"
                                   >
                                     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                                       <h4 className="font-bold">
                                         الرحلة {tripNumber + 1}
-                                        {trip.time
-                                          ? ` — ${String(trip.time)}`
-                                          : ""}
+                                        {trip.time ? ` — ${trip.time}` : ""}
                                       </h4>
 
                                       <p className="font-bold text-green-700">
-                                        {formatMoney(
-                                          Number(trip.totalRevenue || 0)
-                                        )}
+                                        {formatMoney(trip.totalRevenue)}
                                       </p>
                                     </div>
 
@@ -601,28 +545,18 @@ export default function RevenuePage() {
                                       />
 
                                       <DetailValue
-                                        label="اسم الرحلة"
-                                        value={trip.trip}
-                                      />
-
-                                      <DetailValue
                                         label="الأتوبيس"
                                         value={trip.bus}
                                       />
 
                                       <DetailValue
-                                        label="المساعد"
-                                        value={trip.assistantName}
+                                        label="المشرف"
+                                        value={trip.supervisorName}
                                       />
 
                                       <DetailValue
                                         label="عدد الطلاب الإجمالي"
-                                        value={
-                                          trip.totalPassengers ??
-                                          Number(trip.oneWay || 0) +
-                                            Number(trip.roundTrip || 0) +
-                                            Number(trip.subscribers || 0)
-                                        }
+                                        value={trip.totalPassengers}
                                       />
 
                                       <DetailValue
@@ -642,27 +576,19 @@ export default function RevenuePage() {
 
                                       <DetailValue
                                         label="إجمالي التحصيل"
-                                        value={formatMoney(
-                                          Number(trip.totalRevenue || 0)
-                                        )}
+                                        value={formatMoney(trip.totalRevenue)}
                                       />
 
                                       <DetailValue
-                                        label="تاريخ التسجيل"
-                                        value={trip.createdAt}
+                                        label="وقت التسجيل"
+                                        value={formatDateTime(trip.createdAt)}
+                                      />
+
+                                      <DetailValue
+                                        label="ملاحظات"
+                                        value={trip.notes}
                                       />
                                     </div>
-
-                                    {/* باقي البيانات المحفوظة */}
-                                    <details className="mt-4 rounded-xl border border-slate-200 bg-white p-3">
-                                      <summary className="cursor-pointer text-sm font-semibold text-blue-700">
-                                        عرض باقي بيانات الرحلة المحفوظة
-                                      </summary>
-
-                                      <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words text-xs text-slate-600">
-                                        {JSON.stringify(trip, null, 2)}
-                                      </pre>
-                                    </details>
                                   </article>
                                 ))
                               )}
