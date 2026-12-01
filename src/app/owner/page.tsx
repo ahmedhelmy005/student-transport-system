@@ -389,7 +389,7 @@ export default function OwnerDashboard() {
                 </div>
               </div>
               {/* Reports Summary */}
-              <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-2xl bg-blue-50 p-4">
                   <p className="text-xs font-semibold text-blue-700">
                     عدد التقارير المعروضة
@@ -406,14 +406,7 @@ export default function OwnerDashboard() {
                     {formatMoney(reportsRevenue)}
                   </p>
                 </div>
-                <div className="rounded-2xl bg-violet-50 p-4">
-                  <p className="text-xs font-semibold text-violet-700">
-                    إجمالي الركاب بالتقارير
-                  </p>
-                  <p className="mt-2 text-2xl font-black text-violet-800">
-                    {reportsPassengers.toLocaleString("ar-EG")}
-                  </p>
-                </div>
+                
               </div>
               {/* Search */}
               <div className="relative mt-5">
@@ -472,8 +465,7 @@ export default function OwnerDashboard() {
                               <p className="mt-1 text-xs text-blue-600">
                                 {day.trips.toLocaleString("ar-EG")} رحلة
                                 {" · "}
-                                {day.passengers.toLocaleString("ar-EG")} طالب
-                                {" · "}
+                                {/* حذفنا كام طالب **************************  */}
                                 {day.timeGroups.length.toLocaleString("ar-EG")} موعد
                               </p>
                             </div>
@@ -502,7 +494,7 @@ export default function OwnerDashboard() {
                         {isDayExpanded && (
                           <div className="space-y-5 p-4 md:p-5">
                             {/* Daily Summary */}
-                            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+                            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                               <div className="rounded-xl bg-slate-50 p-3">
                                 <p className="text-xs text-slate-500">
                                   عدد الرحلات
@@ -535,14 +527,7 @@ export default function OwnerDashboard() {
                                   {day.subscribers}
                                 </p>
                               </div>
-                              <div className="rounded-xl bg-blue-50 p-3">
-                                <p className="text-xs text-blue-600">
-                                  إجمالي الركاب
-                                </p>
-                                <p className="mt-2 text-xl font-black text-blue-800">
-                                  {day.passengers}
-                                </p>
-                              </div>
+                              {/* عملنا تعديل هنا شيلت اجمالي الطلاب ********************************************5 55*/}
                             </div>
                             {/* Group Reports By Time */}
                             {day.timeGroups.map((group) => (
@@ -626,7 +611,7 @@ export default function OwnerDashboard() {
                                             </div>
                                           </div>
                                           {/* Report Numbers */}
-                                          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
                                             <div className="rounded-xl bg-slate-50 p-3">
                                               <p className="text-xs text-slate-500">
                                                 ذهاب فقط
@@ -660,17 +645,7 @@ export default function OwnerDashboard() {
                                                 مشترك
                                               </p>
                                             </div>
-                                            <div className="rounded-xl border border-blue-100 bg-blue-50 p-3">
-                                              <p className="text-xs text-blue-600">
-                                                إجمالي الركاب
-                                              </p>
-                                              <p className="mt-2 text-xl font-black text-blue-800">
-                                                {getPassengerCount(report)}
-                                              </p>
-                                              <p className="mt-1 text-[11px] text-blue-500">
-                                                طالب
-                                              </p>
-                                            </div>
+                                            {/*     عملنا تعديل هنا مسحت اجمالي الركاب g*/}
                                           </div>
                                           {/* Revenue */}
                                           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-100 bg-gradient-to-l from-emerald-50 to-green-50 p-4">
@@ -773,7 +748,7 @@ export default function OwnerDashboard() {
                               <p className="text-sm font-black text-blue-900">
                                 إجمالي اليوم
                               </p>
-                              <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                              <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
                                 <p>
                                   ذهاب فقط:{" "}
                                   <strong>{day.oneWay}</strong>
@@ -786,10 +761,7 @@ export default function OwnerDashboard() {
                                   اشتراكات:{" "}
                                   <strong>{day.subscribers}</strong>
                                 </p>
-                                <p>
-                                  الركاب:{" "}
-                                  <strong>{day.passengers}</strong>
-                                </p>
+                                {/* حذفنا اجمالي الطلاب هنا ********************************************* */}
                               </div>
                               <div className="mt-3 border-t border-blue-200 pt-3">
                                 <p className="font-black text-green-700">

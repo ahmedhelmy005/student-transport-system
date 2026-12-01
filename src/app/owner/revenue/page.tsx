@@ -276,6 +276,15 @@ export default function RevenuePage() {
     [days]
   );
 
+  {/* عملنا تعديل هنا ضيفت الكود اللي تحت بتاع فهرس عرض الشهور ********************************************* */}
+  const monthlyTotals = useMemo(
+  () => sumDays(
+    selectedMonth === "all"
+      ? days
+      : days.filter((day) => day.date.startsWith(selectedMonth))
+  ),
+  [days, selectedMonth]
+  );
   const dailyReports = useMemo(
     () =>
       selectedMonth === "all"
@@ -359,32 +368,34 @@ export default function RevenuePage() {
                 </h2>
 
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                  <StatCard
-                    title="إجمالي الطلاب"
-                    value={allTotals.passengers.toLocaleString("ar-EG")}
-                    subtitle="كل الطلاب المسجلين"
-                    icon="🎓"
-                  />
+                  {/*  عملنا تعديل هنا مسحت اجمالي الطلاب ****************************************d*/ }
 
                   <StatCard
                     title="ذهاب فقط"
-                    value={allTotals.oneWay.toLocaleString("ar-EG")}
+                    value={monthlyTotals.oneWay.toLocaleString("ar-EG")}
                     subtitle="إجمالي طلاب الذهاب فقط"
                     icon="➡️"
                   />
 
                   <StatCard
                     title="ذهاب وعودة"
-                    value={allTotals.roundTrip.toLocaleString("ar-EG")}
+                    value={monthlyTotals.roundTrip.toLocaleString("ar-EG")}
                     subtitle="إجمالي طلاب الذهاب والعودة"
                     icon="🔄"
                   />
 
                   <StatCard
                     title="الاشتراكات"
-                    value={allTotals.subscribers.toLocaleString("ar-EG")}
+                    value={monthlyTotals.subscribers.toLocaleString("ar-EG")}
                     subtitle="إجمالي المشتركين"
                     icon="🪪"
+                  />
+                    {/* عملنا تعديل هنا ضيفت الكود اللي تحت بتاع الرحلات وعملنا الفهرس يكون للجزئين ********************************************* */}
+                  <StatCard
+                     title="عدد الرحلات"
+                      value={monthlyTotals.trips.toLocaleString("ar-EG")}
+                      subtitle="إجمالي عدد الرحلات"
+                      icon="🚌"
                   />
                 </div>
               </section>
@@ -416,7 +427,7 @@ export default function RevenuePage() {
                 </div>
 
                 {/* ملخص الفترة */}
-                <div className="grid gap-3 border-b border-slate-100 bg-blue-50/50 p-5 sm:grid-cols-3">
+                <div className="grid gap-3 border-b border-slate-100 bg-blue-50/50 p-5 sm:grid-cols-2">
                   <div>
                     <p className="text-sm text-slate-500">
                       إجمالي التحصيل للفترة
@@ -427,15 +438,7 @@ export default function RevenuePage() {
                     </p>
                   </div>
 
-                  <div>
-                    <p className="text-sm text-slate-500">
-                      إجمالي الطلاب للفترة
-                    </p>
-
-                    <p className="mt-1 text-xl font-bold">
-                      {filteredTotals.passengers.toLocaleString("ar-EG")}
-                    </p>
-                  </div>
+                  {/* عملنا تعديل هنا مسحت اجمالي الطلاب للفترة ********************************************* */}
 
                   <div>
                     <p className="text-sm text-slate-500">
@@ -477,8 +480,8 @@ export default function RevenuePage() {
 
                               <p className="mt-1 text-sm text-slate-500">
                                 {day.trips.toLocaleString("ar-EG")} رحلة
-                                {" · "}
-                                {day.passengers.toLocaleString("ar-EG")} طالب
+                                
+                                {/* حذفنا اجمالي الطلاب هنا ********************************************* */}
                               </p>
                             </div>
 
@@ -598,8 +601,8 @@ export default function RevenuePage() {
                                 <span className="font-semibold">
                                   ملخص اليوم:{" "}
                                 </span>
-
-                                {`ذهاب فقط: ${day.oneWay} · ذهاب وعودة: ${day.roundTrip} · اشتراكات: ${day.subscribers} · الطلاب: ${day.passengers} · التحصيل: ${formatMoney(day.revenue)}`}
+                                  {/* حذفنا اجمالي الطلاب هنا ********************************************* */}
+                                {`ذهاب فقط: ${day.oneWay} · ذهاب وعودة: ${day.roundTrip} · اشتراكات: ${day.subscribers} · التحصيل: ${formatMoney(day.revenue)}`}
                               </div>
                             </div>
                           )}
