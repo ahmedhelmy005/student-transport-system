@@ -276,15 +276,6 @@ export default function RevenuePage() {
     [days]
   );
 
-  {/* عملنا تعديل هنا ضيفت الكود اللي تحت بتاع فهرس عرض الشهور ********************************************* */}
-  const monthlyTotals = useMemo(
-  () => sumDays(
-    selectedMonth === "all"
-      ? days
-      : days.filter((day) => day.date.startsWith(selectedMonth))
-  ),
-  [days, selectedMonth]
-  );
   const dailyReports = useMemo(
     () =>
       selectedMonth === "all"
@@ -360,45 +351,6 @@ export default function RevenuePage() {
                   icon="📈"
                 />
               </div>
-
-              {/* إجمالي الطلاب */}
-              <section className="mb-8">
-                <h2 className="mb-4 text-xl font-bold">
-                  إجمالي أعداد الطلاب والرحلات
-                </h2>
-
-                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                  {/*  عملنا تعديل هنا مسحت اجمالي الطلاب ****************************************d*/ }
-
-                  <StatCard
-                    title="ذهاب فقط"
-                    value={monthlyTotals.oneWay.toLocaleString("ar-EG")}
-                    subtitle="إجمالي طلاب الذهاب فقط"
-                    icon="➡️"
-                  />
-
-                  <StatCard
-                    title="ذهاب وعودة"
-                    value={monthlyTotals.roundTrip.toLocaleString("ar-EG")}
-                    subtitle="إجمالي طلاب الذهاب والعودة"
-                    icon="🔄"
-                  />
-
-                  <StatCard
-                    title="الاشتراكات"
-                    value={monthlyTotals.subscribers.toLocaleString("ar-EG")}
-                    subtitle="إجمالي المشتركين"
-                    icon="🪪"
-                  />
-                    {/* عملنا تعديل هنا ضيفت الكود اللي تحت بتاع الرحلات وعملنا الفهرس يكون للجزئين ********************************************* */}
-                  <StatCard
-                     title="عدد الرحلات"
-                      value={monthlyTotals.trips.toLocaleString("ar-EG")}
-                      subtitle="إجمالي عدد الرحلات"
-                      icon="🚌"
-                  />
-                </div>
-              </section>
 
               {/* تقارير الأيام */}
               <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

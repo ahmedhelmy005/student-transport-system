@@ -100,11 +100,65 @@ function formatCreatedTime(value?: string) {
     minute: "2-digit",
   });
 }
+// ملخص يوم من GET /api/revenue (كل الأيام، مش آخر 30 يوم بس)
+type DaySummary = {
+  date: string;
+  trips: number;
+  oneWay: number;
+  roundTrip: number;
+  subscribers: number;
+  passengers: number;
+  revenue: number;
+};
+type StatsTotals = {
+  oneWay: number;
+  roundTrip: number;
+  subscribers: number;
+  trips: number;
+};
+function sumDays(days: DaySummary[]): StatsTotals {
+  return days.reduce<StatsTotals>(
+    (acc, day) => ({
+      oneWay: acc.oneWay + day.oneWay,
+      roundTrip: acc.roundTrip + day.roundTrip,
+      subscribers: acc.subscribers + day.subscribers,
+      trips: acc.trips + day.trips,
+    }),
+    { oneWay: 0, roundTrip: 0, subscribers: 0, trips: 0 }
+  );
+}
+function StatCard({
+  title,
+  value,
+  subtitle,
+  icon,
+}: {
+  title: string;
+  value: string;
+  subtitle: string;
+  icon: string;
+}) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-medium text-slate-500">{title}</p>
+        <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 text-xl">
+          {icon}
+        </span>
+      </div>
+      <h2 className="mt-4 text-2xl font-bold text-slate-800">{value}</h2>
+      <p className="mt-2 text-xs text-slate-400">{subtitle}</p>
+    </div>
+  );
+}
 export default function OwnerDashboard() {
   const [savedReports, setSavedReports] = useState<TripReport[]>([]);
   const [todayKey, setTodayKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // إجماليات الكروت اللي فوق (من /api/revenue) والشهر المختار ليها
+  const [days, setDays] = useState<DaySummary[]>([]);
+  const [statsMonth, setStatsMonth] = useState("all");
   // الافتراضي: عرض جميع الأيام
   const [reportPeriod, setReportPeriod] = useState<"today" | "all">(
     "all"
@@ -119,9 +173,13 @@ export default function OwnerDashboard() {
       const now = new Date();
       const from = new Date(now);
       from.setDate(from.getDate() - (DAYS_BACK - 1));
-      const data = await request(`/api/trips?from=${toDateKey(from)}`);
+      const [tripsData, revenueData] = await Promise.all([
+        request(`/api/trips?from=${toDateKey(from)}`),
+        request("/api/revenue"),
+      ]);
       setTodayKey(toDateKey(now));
-      setSavedReports(data.trips ?? []);
+      setSavedReports(tripsData.trips ?? []);
+      setDays(revenueData.days ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "حصلت مشكلة، حاول تاني");
     } finally {
@@ -142,10 +200,25 @@ export default function OwnerDashboard() {
       })),
     [savedReports]
   );
-  // عدد تقارير المساعدين اليوم
-  const todayReportsCount = reportsWithDates.filter(
-    (report) => report.dateKey === todayKey
-  ).length;
+  // الشهور المتاحة، وإجماليات الكروت اللي فوق للشهر المختار
+  const availableMonths = useMemo(
+    () =>
+      Array.from(new Set(days.map((day) => day.date.slice(0, 7)))).sort(
+        (a, b) => b.localeCompare(a)
+      ),
+    [days]
+  );
+  const statsTotals = useMemo(
+    () =>
+      sumDays(
+        statsMonth === "all"
+          ? days
+          : days.filter((day) => day.date.startsWith(statsMonth))
+      ),
+    [days, statsMonth]
+  );
+  const statsPeriodLabel =
+    statsMonth === "all" ? "من بداية التسجيل" : `شهر ${statsMonth}`;
   // فلترة التقارير حسب اليوم والبحث
   const filteredReports = useMemo(() => {
     return reportsWithDates
@@ -247,10 +320,7 @@ export default function OwnerDashboard() {
       sum + Number(report.totalRevenue || 0),
     0
   );
-  const reportsPassengers = filteredReports.reduce(
-    (sum, report) => sum + getPassengerCount(report),
-    0
-  );
+ 
   // فتح وإغلاق يوم معين
   const toggleDay = (dateKey: string) => {
     setExpandedDays((current) =>
@@ -318,27 +388,52 @@ export default function OwnerDashboard() {
               المعروض آخر {API_LIMIT} رحلة بس. شوف صفحة الإيرادات للأرقام الكاملة.
             </div>
           )}
-          {/* Today's Trips Count */}
-          <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:col-span-1">
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-sm font-semibold text-slate-500">
-                    عدد رحلات اليوم
-                  </p>
-                  <h2 className="mt-4 text-2xl font-black text-indigo-600">
-                    {todayReportsCount}
-                  </h2>
-                </div>
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-2xl">
-                  🚌
-                </div>
-              </div>
-              <p className="mt-4 text-xs text-slate-400">
-                عدد الرحلات التي سجّلها المساعدون اليوم
-              </p>
+          {/* إجمالي أعداد الطلاب والرحلات */}
+          <section className="mb-8">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-bold">
+                إجمالي أعداد الطلاب والرحلات
+              </h2>
+              <select
+                value={statsMonth}
+                onChange={(event) => setStatsMonth(event.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-blue-500"
+              >
+                <option value="all">كل الأيام</option>
+                {availableMonths.map((month) => (
+                  <option key={month} value={month}>
+                    {month}
+                  </option>
+                ))}
+              </select>
             </div>
-          </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <StatCard
+                title="ذهاب فقط"
+                value={statsTotals.oneWay.toLocaleString("ar-EG")}
+                subtitle={`إجمالي طلاب الذهاب فقط · ${statsPeriodLabel}`}
+                icon="➡️"
+              />
+              <StatCard
+                title="ذهاب وعودة"
+                value={statsTotals.roundTrip.toLocaleString("ar-EG")}
+                subtitle={`إجمالي طلاب الذهاب والعودة · ${statsPeriodLabel}`}
+                icon="🔄"
+              />
+              <StatCard
+                title="الاشتراكات"
+                value={statsTotals.subscribers.toLocaleString("ar-EG")}
+                subtitle={`إجمالي المشتركين · ${statsPeriodLabel}`}
+                icon="🪪"
+              />
+              <StatCard
+                title="عدد الرحلات"
+                value={statsTotals.trips.toLocaleString("ar-EG")}
+                subtitle={`إجمالي عدد الرحلات · ${statsPeriodLabel}`}
+                icon="🚌"
+              />
+            </div>
+          </section>
           {/* Reports Section */}
           <section className="mb-8 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-100 p-5 md:p-7">
