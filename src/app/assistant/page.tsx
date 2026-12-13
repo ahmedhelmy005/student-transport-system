@@ -40,6 +40,14 @@ type Submission = {
   modifiedAfterSubmit: boolean;
 };
 
+type ReturnTrip = {
+  id: string;
+  bus: string;
+  paidPassengers: number;
+  revenue: number;
+  createdAt: string;
+};
+
 function getLocalDateKey() {
   const date = new Date();
   const year = date.getFullYear();
@@ -126,6 +134,14 @@ export default function AssistantPage() {
   const [prices, setPrices] = useState({ oneWay: 0, roundTrip: 0 });
   const [pricesLoaded, setPricesLoaded] = useState(false);
 
+  // التنقل بين الرحلات العادية ورحلات العودة
+  const [activeView, setActiveView] = useState<"regular" | "return">("regular");
+
+  // رحلات العودة محفوظة محليًا على نفس الجهاز والمتصفح فقط
+  const [returnBus, setReturnBus] = useState("");
+  const [returnPaidPassengers, setReturnPaidPassengers] = useState("0");
+  const [todayReturnTrips, setTodayReturnTrips] = useState<ReturnTrip[]>([]);
+
   const [bus, setBus] = useState("");
   const [time, setTime] = useState("");
   const [oneWay, setOneWay] = useState("0");
@@ -190,6 +206,58 @@ export default function AssistantPage() {
       .catch((error: Error) => setLoadError(error.message));
   }, []);
 
+  // تحميل رحلات العودة المحفوظة محليًا لهذا اليوم
+  useEffect(() => {
+    if (!today) return;
+
+    try {
+      const saved = localStorage.getItem(`returnTrips:${today}`);
+      setTodayReturnTrips(saved ? (JSON.parse(saved) as ReturnTrip[]) : []);
+    } catch {
+      setTodayReturnTrips([]);
+    }
+  }, [today]);
+
+  function persistReturnTrips(trips: ReturnTrip[]) {
+    setTodayReturnTrips(trips);
+    localStorage.setItem(`returnTrips:${getLocalDateKey()}`, JSON.stringify(trips));
+  }
+
+  function addReturnTrip() {
+    if (!returnBus.trim()) {
+      alert("من فضلك اكتب رقم أو اسم الأتوبيس");
+      return;
+    }
+
+    const count = Number(returnPaidPassengers);
+    if (
+      returnPaidPassengers.trim() === "" ||
+      !Number.isInteger(count) ||
+      count <= 0
+    ) {
+      alert("من فضلك اكتب عدد الطلاب الذين دفعوا أجرة العودة بشكل صحيح");
+      return;
+    }
+
+    const trip: ReturnTrip = {
+      id: newId(),
+      bus: returnBus.trim(),
+      paidPassengers: count,
+      revenue: count * 50,
+      createdAt: new Date().toISOString(),
+    };
+
+    persistReturnTrips([...todayReturnTrips, trip]);
+    setReturnBus("");
+    setReturnPaidPassengers("0");
+    alert("تم تسجيل رحلة العودة على هذا الجهاز بنجاح");
+  }
+
+  function deleteReturnTrip(id: string) {
+    if (!window.confirm("متأكد إنك عايز تحذف رحلة العودة دي؟")) return;
+    persistReturnTrips(todayReturnTrips.filter((trip) => trip.id !== id));
+  }
+
   async function logout() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
@@ -212,6 +280,16 @@ export default function AssistantPage() {
 
   const todayRevenue = todayTrips.reduce(
     (sum, trip) => sum + trip.totalRevenue,
+    0
+  );
+
+  const todayReturnRevenue = todayReturnTrips.reduce(
+    (sum, trip) => sum + trip.revenue,
+    0
+  );
+
+  const todayReturnPassengers = todayReturnTrips.reduce(
+    (sum, trip) => sum + trip.paidPassengers,
     0
   );
 
@@ -497,6 +575,167 @@ export default function AssistantPage() {
           </button>
         </section>
 
+        {/* التنقل بين الرحلات العادية ورحلات العودة */}
+        <section className="mb-6 rounded-2xl bg-white p-2 shadow-sm">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveView("regular")}
+              className={`rounded-xl p-4 font-bold transition ${
+                activeView === "regular"
+                  ? "bg-blue-600 text-white shadow"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              الرحلات العادية
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView("return")}
+              className={`rounded-xl p-4 font-bold transition ${
+                activeView === "return"
+                  ? "bg-blue-600 text-white shadow"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              رحلات العودة
+            </button>
+          </div>
+        </section>
+
+        {activeView === "return" && (
+          <section className="mb-6 space-y-6 rounded-3xl bg-white p-5 shadow-sm md:p-8">
+            <div>
+              <h2 className="text-xl font-black">تسجيل رحلات العودة</h2>
+              <p className="mt-2 text-sm text-slate-500">
+                سجل عدد الطلاب الذين دفعوا أجرة العودة فقط. سعر الطالب 50 جنيه.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              <div>
+                <label className="mb-2 block font-bold">رقم أو اسم الأتوبيس</label>
+                <input
+                  type="text"
+                  value={returnBus}
+                  onChange={(e) => setReturnBus(e.target.value)}
+                  placeholder="مثلاً: أتوبيس 1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-2 block font-bold">
+                  عدد الطلاب الذين دفعوا أجرة العودة
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={returnPaidPassengers}
+                  onChange={(e) => setReturnPaidPassengers(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 text-lg font-bold outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="rounded-2xl bg-blue-50 p-5">
+                <p className="text-sm text-slate-500">سعر الطالب</p>
+                <p className="mt-2 text-2xl font-black text-blue-700">50 جنيه</p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 p-5">
+                <p className="text-sm text-slate-500">عدد الطلاب</p>
+                <p className="mt-2 text-2xl font-black">
+                  {Number(returnPaidPassengers) > 0 ? Number(returnPaidPassengers) : 0}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-green-50 p-5">
+                <p className="text-sm text-slate-500">التحصيل المتوقع</p>
+                <p className="mt-2 text-2xl font-black text-green-700">
+                  {(Number(returnPaidPassengers) > 0 ? Number(returnPaidPassengers) : 0) * 50} جنيه
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={addReturnTrip}
+              className="w-full rounded-xl bg-green-600 p-4 font-bold text-white transition hover:bg-green-700"
+            >
+              تسجيل رحلة العودة
+            </button>
+
+            <div className="rounded-2xl bg-slate-900 p-5 text-white">
+              <h3 className="mb-4 text-lg font-black">ملخص رحلات العودة اليوم</h3>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <p className="text-sm text-slate-300">عدد رحلات العودة</p>
+                  <p className="mt-1 text-2xl font-black">{todayReturnTrips.length}</p>
+                </div>
+                <div>
+                  <p className="text-sm text-slate-300">عدد الطلاب</p>
+                  <p className="mt-1 text-2xl font-black">{todayReturnPassengers}</p>
+                </div>
+                <div className="col-span-2 border-t border-slate-700 pt-4">
+                  <p className="text-sm text-slate-300">إجمالي إيرادات العودة</p>
+                  <p className="mt-1 text-3xl font-black text-green-400">
+                    {todayReturnRevenue} جنيه
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <h3 className="mb-4 font-black">رحلات العودة المسجلة</h3>
+              {todayReturnTrips.length === 0 ? (
+                <div className="rounded-xl bg-slate-50 p-5 text-center text-sm text-slate-500">
+                  لم يتم تسجيل رحلات عودة اليوم
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {todayReturnTrips.map((trip) => (
+                    <div
+                      key={trip.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4"
+                    >
+                      <div>
+                        <p className="font-bold">{trip.bus}</p>
+                        <p className="mt-1 text-sm text-slate-500">
+                          عدد الطلاب: {trip.paidPassengers} × 50 جنيه
+                        </p>
+                        <p className="mt-1 text-xs text-slate-400">
+                          {new Date(trip.createdAt).toLocaleTimeString("ar-EG", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <p className="font-black text-green-700">{trip.revenue} جنيه</p>
+                        <button
+                          type="button"
+                          onClick={() => deleteReturnTrip(trip.id)}
+                          className="rounded-lg bg-red-50 px-3 py-2 text-sm font-bold text-red-600 hover:bg-red-100"
+                        >
+                          حذف
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-800">
+              تنبيه: بيانات رحلات العودة محفوظة محليًا على هذا الجهاز والمتصفح فقط،
+              ولن تظهر للمدير أو تنتقل إلى جهاز آخر لأن هذا الجزء غير مربوط بالباك إند.
+            </p>
+          </section>
+        )}
+
+        {activeView === "regular" && (
+          <>
         {/* بيانات الأتوبيس */}
         <section className="mb-6 rounded-3xl bg-white p-5 shadow-sm md:p-7">
           <h2 className="mb-2 text-xl font-black">إضافة رحلة جديدة</h2>
@@ -917,6 +1156,8 @@ export default function AssistantPage() {
             )}
           </div>
         </section>
+          </>
+        )}
 
         <p className="mt-6 text-center text-xs text-slate-400">
           نظام إدارة نقل الطلاب © 2027
