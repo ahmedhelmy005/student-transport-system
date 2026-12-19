@@ -9,7 +9,10 @@ type DaySummary = {
   roundTrip: number;
   subscribers: number;
   passengers: number;
-  revenue: number;
+  returnTrips: number;
+  returnPassengers: number; // طلاب العودة فقط
+  returnRevenue: number;
+  revenue: number; // إجمالي التحصيل (العادية + العودة)
 };
 
 type Totals = {
@@ -368,7 +371,7 @@ export default function RevenuePage() {
                     onChange={(event) => setSelectedMonth(event.target.value)}
                     className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-blue-500"
                   >
-                    <option value="all">كل الأيام</option>
+                    <option value="all">الكل  </option>
 
                     {availableMonths.map((month) => (
                       <option key={month} value={month}>
@@ -474,7 +477,9 @@ export default function RevenuePage() {
                                 </p>
                               ) : trips.length === 0 ? (
                                 <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
-                                  مفيش رحلات مسجلة في اليوم ده.
+                                  {day.returnPassengers > 0
+                                    ? "مفيش رحلات عادية في اليوم ده (فيه رحلات عودة بس)."
+                                    : "مفيش رحلات مسجلة في اليوم ده."}
                                 </p>
                               ) : (
                                 trips.map((trip, tripNumber) => (
@@ -553,8 +558,17 @@ export default function RevenuePage() {
                                 <span className="font-semibold">
                                   ملخص اليوم:{" "}
                                 </span>
-                                  {/* حذفنا اجمالي الطلاب هنا ********************************************* */}
-                                {`ذهاب فقط: ${day.oneWay} · ذهاب وعودة: ${day.roundTrip} · اشتراكات: ${day.subscribers} · التحصيل: ${formatMoney(day.revenue)}`}
+                                {`ذهاب فقط: ${day.oneWay} · ذهاب وعودة: ${day.roundTrip} · اشتراكات: ${day.subscribers}`}
+                                <p className="mt-2">
+                                  عودة فقط:{" "}
+                                  <strong>{day.returnPassengers}</strong>{" "}
+                                  <span className="text-xs font-light text-slate-500">
+                                    طالب · جابت {formatMoney(day.returnRevenue)}
+                                  </span>
+                                </p>
+                                <p className="mt-2 font-bold text-green-700">
+                                  إجمالي التحصيل: {formatMoney(day.revenue)}
+                                </p>
                               </div>
                             </div>
                           )}

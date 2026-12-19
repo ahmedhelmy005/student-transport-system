@@ -42,7 +42,7 @@ async function withTotals(rows: SubmissionRow[]) {
     lte: new Date(Math.max(...times)),
   };
 
-  const [trips, expenses] = await Promise.all([
+  const [trips, expenses, returnTrips] = await Promise.all([
     prisma.trip.findMany({
       where: { supervisorId: { in: supervisorIds }, tripDate: range },
       select: {
@@ -62,6 +62,17 @@ async function withTotals(rows: SubmissionRow[]) {
         createdAt: true,
       },
     }),
+    // رحلات العودة (إيرادها بيدخل في إيراد اليوم)
+    prisma.returnTrip.findMany({
+      where: { supervisorId: { in: supervisorIds }, tripDate: range },
+      select: {
+        supervisorId: true,
+        tripDate: true,
+        paidPassengers: true,
+        totalRevenue: true,
+        createdAt: true,
+      },
+    }),
   ]);
 
   return rows.map((row) => {
@@ -74,8 +85,20 @@ async function withTotals(rows: SubmissionRow[]) {
       (e) => `${e.supervisorId}|${dayKey(e.expenseDate)}` === key
     );
 
+    const dayReturns = returnTrips.filter(
+      (r) => `${r.supervisorId}|${dayKey(r.tripDate)}` === key
+    );
+    const returnRevenue = round2(
+      dayReturns.reduce((sum, r) => sum + Number(r.totalRevenue), 0)
+    );
+    const returnPassengers = dayReturns.reduce(
+      (sum, r) => sum + r.paidPassengers,
+      0
+    );
+    // إيراد اليوم = الرحلات العادية + رحلات العودة
     const totalRevenue = round2(
-      dayTrips.reduce((sum, t) => sum + Number(t.totalRevenue), 0)
+      dayTrips.reduce((sum, t) => sum + Number(t.totalRevenue), 0) +
+        returnRevenue
     );
     const totalExpenses = round2(
       dayExpenses.reduce((sum, e) => sum + Number(e.amount), 0)
@@ -84,7 +107,8 @@ async function withTotals(rows: SubmissionRow[]) {
     // في رحلة أو مصروف اتسجّل بعد وقت الإرسال؟
     const modifiedAfterSubmit =
       dayTrips.some((t) => t.createdAt > row.submittedAt) ||
-      dayExpenses.some((e) => e.createdAt > row.submittedAt);
+      dayExpenses.some((e) => e.createdAt > row.submittedAt) ||
+      dayReturns.some((r) => r.createdAt > row.submittedAt);
 
     return {
       id: row.id,
@@ -94,6 +118,9 @@ async function withTotals(rows: SubmissionRow[]) {
       submittedAt: row.submittedAt.toISOString(),
       tripsCount: dayTrips.length,
       totalPassengers: dayTrips.reduce((sum, t) => sum + t.totalPassengers, 0),
+      returnTripsCount: dayReturns.length,
+      returnPassengers,
+      returnRevenue,
       totalRevenue,
       totalExpenses,
       net: round2(totalRevenue - totalExpenses),
@@ -150,15 +177,15 @@ export async function POST(request: Request) {
     return Response.json({ submission, duplicate: true });
   }
 
-  // لازم يكون في رحلة أو مصروف في اليوم ده (زي الكود القديم)
-  const [tripCount, expenseCount] = await Promise.all([
+  // لازم يكون في رحلة أو رحلة عودة أو مصروف في اليوم ده
+  const [tripCount, expenseCount, returnCount] = await Promise.all([
     prisma.trip.count({ where: { supervisorId: userId, tripDate: day } }),
     prisma.supervisorExpense.count({
       where: { supervisorId: userId, expenseDate: day },
     }),
+    prisma.returnTrip.count({ where: { supervisorId: userId, tripDate: day } }),
   ]);
-
-  if (tripCount === 0 && expenseCount === 0) {
+  if (tripCount === 0 && expenseCount === 0 && returnCount === 0) {
     return Response.json(
       { error: "لا توجد رحلات أو مصروفات لإرسالها" },
       { status: 400 }

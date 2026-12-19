@@ -38,6 +38,7 @@ model User {
   supervisorExpenses  SupervisorExpense[]
   dailySubmissions    DailySubmission[]
   managerExpenses     ManagerExpense[]
+  returnTrips         ReturnTrip[]
 }
 
 // ------------------------------------------------------------
@@ -47,6 +48,7 @@ model Setting {
   id             Int      @id @default(1)
   oneWayPrice    Decimal  @default(45) @db.Decimal(10, 2)  // تذكرة ذهاب
   roundTripPrice Decimal  @default(80) @db.Decimal(10, 2)  // ذهاب وعودة
+  returnPrice    Decimal  @default(50) @db.Decimal(10, 2)  // عودة فقط
   updatedAt      DateTime @updatedAt
 }
 
@@ -153,3 +155,27 @@ model LoginAttempt {
   @@index([createdAt])
 }
  
+
+// ------------------------------------------------------------
+// رحلات العودة (طلاب بتذكرة عودة فقط). بيسجلها المشرف.
+// زي الرحلات العادية: الـ id UUID من الموبايل، والسعر بيتحفظ وقت
+// التسجيل، والإيراد بيتحسب في السيرفر.
+// ------------------------------------------------------------
+model ReturnTrip {
+  id           String   @id                // UUID من الموبايل
+  supervisorId String
+  supervisor   User     @relation(fields: [supervisorId], references: [id])
+
+  bus            String                    // رقم أو اسم الأتوبيس
+  paidPassengers Int                       // عدد الطلاب اللي دفعوا العودة
+
+  returnPriceAtTime Decimal @db.Decimal(10, 2)  // سعر العودة وقت التسجيل
+  totalRevenue      Decimal @db.Decimal(10, 2)  // بيتحسب في السيرفر
+
+  tripDate  DateTime @db.Date
+  createdAt DateTime
+  syncedAt  DateTime @default(now())
+
+  @@index([supervisorId, tripDate])
+  @@index([tripDate])
+}

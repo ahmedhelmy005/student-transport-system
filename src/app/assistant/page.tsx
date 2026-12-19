@@ -40,11 +40,13 @@ type Submission = {
   modifiedAfterSubmit: boolean;
 };
 
+// رحلة عودة راجعة من GET /api/return-trips
 type ReturnTrip = {
   id: string;
   bus: string;
   paidPassengers: number;
-  revenue: number;
+  returnPrice: number;
+  totalRevenue: number;
   createdAt: string;
 };
 
@@ -131,17 +133,17 @@ function postJson(body: unknown): RequestInit {
 export default function AssistantPage() {
   // اسم المشرف بييجي من الجلسة (حسابه اللي دخل بيه)
   const [assistantName, setAssistantName] = useState("");
-  const [prices, setPrices] = useState({ oneWay: 0, roundTrip: 0 });
+  const [prices, setPrices] = useState({ oneWay: 0, roundTrip: 0, returnPrice: 0 });
   const [pricesLoaded, setPricesLoaded] = useState(false);
 
   // التنقل بين الرحلات العادية ورحلات العودة
   const [activeView, setActiveView] = useState<"regular" | "return">("regular");
 
-  // رحلات العودة محفوظة محليًا على نفس الجهاز والمتصفح فقط
+  // رحلات العودة (محفوظة في الداتابيس زي الرحلات العادية)
   const [returnBus, setReturnBus] = useState("");
   const [returnPaidPassengers, setReturnPaidPassengers] = useState("0");
+  const [showReturnPreview, setShowReturnPreview] = useState(false);
   const [todayReturnTrips, setTodayReturnTrips] = useState<ReturnTrip[]>([]);
-
   const [bus, setBus] = useState("");
   const [time, setTime] = useState("");
   const [oneWay, setOneWay] = useState("0");
@@ -169,19 +171,24 @@ export default function AssistantPage() {
   // الـ id بيتولد مرة واحدة لكل محاولة حفظ. لو الحفظ فشل والمشرف داس تاني
   // بنفس البيانات، بنبعت نفس الـ id، فالرحلة متتسجلش مرتين.
   const pendingTrip = useRef<{ id: string; signature: string } | null>(null);
+  const pendingReturnTrip = useRef<{ id: string; signature: string } | null>(
+    null
+  );
   const pendingExpense = useRef<{ id: string; signature: string } | null>(
     null
   );
 
   // بيجيب رحلات ومصروفات وكشف اليوم من الداتابيس
   async function refreshToday(day: string) {
-    const [tripsData, expensesData, submissionsData] = await Promise.all([
-      request(`/api/trips?date=${day}`),
-      request(`/api/expenses?date=${day}`),
-      request(`/api/submissions?date=${day}`),
-    ]);
-
+    const [tripsData, expensesData, submissionsData, returnData] =
+      await Promise.all([
+        request(`/api/trips?date=${day}`),
+        request(`/api/expenses?date=${day}`),
+        request(`/api/submissions?date=${day}`),
+        request(`/api/return-trips?date=${day}`),
+      ]);
     setTodayTrips(tripsData.trips);
+    setTodayReturnTrips(returnData.returnTrips);
     setTodayExpenses(expensesData.expenses);
     setTodaySubmission(submissionsData.submissions[0] ?? null);
   }
@@ -200,35 +207,23 @@ export default function AssistantPage() {
         setPrices({
           oneWay: settings.oneWayPrice,
           roundTrip: settings.roundTripPrice,
+          returnPrice: settings.returnPrice,
         });
         setPricesLoaded(true);
       })
       .catch((error: Error) => setLoadError(error.message));
   }, []);
 
-  // تحميل رحلات العودة المحفوظة محليًا لهذا اليوم
-  useEffect(() => {
-    if (!today) return;
-
-    try {
-      const saved = localStorage.getItem(`returnTrips:${today}`);
-      setTodayReturnTrips(saved ? (JSON.parse(saved) as ReturnTrip[]) : []);
-    } catch {
-      setTodayReturnTrips([]);
+  // مراجعة بيانات رحلة العودة قبل الحفظ (زي الرحلات العادية)
+  function handleReturnPreview() {
+    if (!ready) {
+      alert("استنى لحظة، البيانات لسه بتتحمّل");
+      return;
     }
-  }, [today]);
-
-  function persistReturnTrips(trips: ReturnTrip[]) {
-    setTodayReturnTrips(trips);
-    localStorage.setItem(`returnTrips:${getLocalDateKey()}`, JSON.stringify(trips));
-  }
-
-  function addReturnTrip() {
     if (!returnBus.trim()) {
       alert("من فضلك اكتب رقم أو اسم الأتوبيس");
       return;
     }
-
     const count = Number(returnPaidPassengers);
     if (
       returnPaidPassengers.trim() === "" ||
@@ -238,26 +233,64 @@ export default function AssistantPage() {
       alert("من فضلك اكتب عدد الطلاب الذين دفعوا أجرة العودة بشكل صحيح");
       return;
     }
-
-    const trip: ReturnTrip = {
-      id: newId(),
-      bus: returnBus.trim(),
-      paidPassengers: count,
-      revenue: count * 50,
-      createdAt: new Date().toISOString(),
-    };
-
-    persistReturnTrips([...todayReturnTrips, trip]);
+    setShowReturnPreview(true);
+  }
+  async function saveReturnTrip() {
+    if (saving) return;
+    const signature = [returnBus.trim(), returnPaidPassengers].join("|");
+    // بيانات جديدة = id جديد. نفس البيانات (إعادة محاولة) = نفس الـ id
+    if (
+      !pendingReturnTrip.current ||
+      pendingReturnTrip.current.signature !== signature
+    ) {
+      pendingReturnTrip.current = { id: newId(), signature };
+    }
+    setSaving(true);
+    try {
+      await request(
+        "/api/return-trips",
+        postJson({
+          id: pendingReturnTrip.current.id,
+          bus: returnBus.trim(),
+          paidPassengers: Number(returnPaidPassengers),
+          tripDate: getLocalDateKey(),
+          createdAt: new Date().toISOString(),
+        })
+      );
+      pendingReturnTrip.current = null;
+      await refreshToday(getLocalDateKey());
+      alert("تم حفظ رحلة العودة بنجاح");
+      resetReturnForm();
+    } catch (error) {
+      alert(
+        error instanceof Error
+          ? error.message
+          : "حصلت مشكلة أثناء حفظ رحلة العودة"
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+  function resetReturnForm() {
     setReturnBus("");
     setReturnPaidPassengers("0");
-    alert("تم تسجيل رحلة العودة على هذا الجهاز بنجاح");
+    setShowReturnPreview(false);
   }
-
-  function deleteReturnTrip(id: string) {
+  async function deleteReturnTrip(id: string) {
+    if (saving) return;
     if (!window.confirm("متأكد إنك عايز تحذف رحلة العودة دي؟")) return;
-    persistReturnTrips(todayReturnTrips.filter((trip) => trip.id !== id));
+    setSaving(true);
+    try {
+      await request(`/api/return-trips/${id}`, { method: "DELETE" }, 0);
+      await refreshToday(getLocalDateKey());
+    } catch (error) {
+      alert(
+        error instanceof Error ? error.message : "حصلت مشكلة أثناء الحذف"
+      );
+    } finally {
+      setSaving(false);
+    }
   }
-
   async function logout() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
@@ -284,7 +317,7 @@ export default function AssistantPage() {
   );
 
   const todayReturnRevenue = todayReturnTrips.reduce(
-    (sum, trip) => sum + trip.revenue,
+    (sum, trip) => sum + trip.totalRevenue,
     0
   );
 
@@ -303,7 +336,9 @@ export default function AssistantPage() {
     0
   );
 
-  const net = todayRevenue - totalExpenses;
+  // إيراد اليوم = الرحلات العادية + رحلات العودة
+  const dayRevenue = todayRevenue + todayReturnRevenue;
+  const net = dayRevenue - totalExpenses;
 
   function handlePreview() {
     if (!ready) {
@@ -493,14 +528,18 @@ export default function AssistantPage() {
       return;
     }
 
-    if (todayTrips.length === 0 && todayExpenses.length === 0) {
+    if (
+      todayTrips.length === 0 &&
+      todayExpenses.length === 0 &&
+      todayReturnTrips.length === 0
+    ) {
       alert("لا توجد رحلات أو مصروفات لإرسالها اليوم");
       return;
     }
 
     const confirmed = window.confirm(
       `تأكيد إرسال كشف نهاية اليوم؟\n\n` +
-        `الإيرادات: ${todayRevenue} جنيه\n` +
+        `الإيرادات: ${dayRevenue} جنيه\n` +
         `المصروفات: ${totalExpenses} جنيه\n` +
         `الصافي: ${net} جنيه`
     );
@@ -608,22 +647,23 @@ export default function AssistantPage() {
             <div>
               <h2 className="text-xl font-black">تسجيل رحلات العودة</h2>
               <p className="mt-2 text-sm text-slate-500">
-                سجل عدد الطلاب الذين دفعوا أجرة العودة فقط. سعر الطالب 50 جنيه.
+                سجل عدد الطلاب الذين دفعوا أجرة العودة فقط. سعر الطالب {prices.returnPrice} جنيه.
               </p>
             </div>
-
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
               <div>
                 <label className="mb-2 block font-bold">رقم أو اسم الأتوبيس</label>
                 <input
                   type="text"
                   value={returnBus}
-                  onChange={(e) => setReturnBus(e.target.value)}
+                  onChange={(e) => {
+                    setReturnBus(e.target.value);
+                    setShowReturnPreview(false);
+                  }}
                   placeholder="مثلاً: أتوبيس 1"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 outline-none focus:border-blue-500"
                 />
               </div>
-
               <div>
                 <label className="mb-2 block font-bold">
                   عدد الطلاب الذين دفعوا أجرة العودة
@@ -633,16 +673,18 @@ export default function AssistantPage() {
                   min="1"
                   step="1"
                   value={returnPaidPassengers}
-                  onChange={(e) => setReturnPaidPassengers(e.target.value)}
+                  onChange={(e) => {
+                    setReturnPaidPassengers(e.target.value);
+                    setShowReturnPreview(false);
+                  }}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 text-lg font-bold outline-none focus:border-blue-500"
                 />
               </div>
             </div>
-
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="rounded-2xl bg-blue-50 p-5">
                 <p className="text-sm text-slate-500">سعر الطالب</p>
-                <p className="mt-2 text-2xl font-black text-blue-700">50 جنيه</p>
+                <p className="mt-2 text-2xl font-black text-blue-700">{prices.returnPrice} جنيه</p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-5">
                 <p className="text-sm text-slate-500">عدد الطلاب</p>
@@ -653,19 +695,39 @@ export default function AssistantPage() {
               <div className="rounded-2xl bg-green-50 p-5">
                 <p className="text-sm text-slate-500">التحصيل المتوقع</p>
                 <p className="mt-2 text-2xl font-black text-green-700">
-                  {(Number(returnPaidPassengers) > 0 ? Number(returnPaidPassengers) : 0) * 50} جنيه
+                  {(Number(returnPaidPassengers) > 0 ? Number(returnPaidPassengers) : 0) * prices.returnPrice} جنيه
                 </p>
               </div>
             </div>
-
             <button
               type="button"
-              onClick={addReturnTrip}
-              className="w-full rounded-xl bg-green-600 p-4 font-bold text-white transition hover:bg-green-700"
+              onClick={handleReturnPreview}
+              disabled={!ready}
+              className="w-full rounded-xl bg-blue-600 p-4 font-bold text-white transition hover:bg-blue-700 disabled:opacity-60"
             >
-              تسجيل رحلة العودة
+              مراجعة بيانات رحلة العودة
             </button>
-
+            {showReturnPreview && (
+              <div className="rounded-2xl border border-green-200 bg-green-50 p-5">
+                <h3 className="mb-4 text-lg font-black text-green-800">
+                  مراجعة البيانات قبل التسجيل
+                </h3>
+                <p className="mb-2">المشرف: {assistantName}</p>
+                <p className="mb-2">الأتوبيس: {returnBus}</p>
+                <p className="mb-2">عدد الطلاب (عودة فقط): {Number(returnPaidPassengers)}</p>
+                <p className="mb-2">سعر الطالب: {prices.returnPrice} جنيه</p>
+                <p className="mb-2 font-bold">
+                  التحصيل المتوقع: {Number(returnPaidPassengers) * prices.returnPrice} جنيه
+                </p>
+                <button
+                  onClick={saveReturnTrip}
+                  disabled={saving}
+                  className="mt-4 w-full rounded-xl bg-green-700 p-4 font-bold text-white transition hover:bg-green-800 disabled:opacity-60"
+                >
+                  حفظ رحلة العودة
+                </button>
+              </div>
+            )}
             <div className="rounded-2xl bg-slate-900 p-5 text-white">
               <h3 className="mb-4 text-lg font-black">ملخص رحلات العودة اليوم</h3>
               <div className="grid grid-cols-2 gap-4">
@@ -685,7 +747,6 @@ export default function AssistantPage() {
                 </div>
               </div>
             </div>
-
             <div>
               <h3 className="mb-4 font-black">رحلات العودة المسجلة</h3>
               {todayReturnTrips.length === 0 ? (
@@ -702,7 +763,7 @@ export default function AssistantPage() {
                       <div>
                         <p className="font-bold">{trip.bus}</p>
                         <p className="mt-1 text-sm text-slate-500">
-                          عدد الطلاب: {trip.paidPassengers} × 50 جنيه
+                          عدد الطلاب: {trip.paidPassengers} × {trip.returnPrice} جنيه
                         </p>
                         <p className="mt-1 text-xs text-slate-400">
                           {new Date(trip.createdAt).toLocaleTimeString("ar-EG", {
@@ -712,11 +773,12 @@ export default function AssistantPage() {
                         </p>
                       </div>
                       <div className="flex items-center gap-3">
-                        <p className="font-black text-green-700">{trip.revenue} جنيه</p>
+                        <p className="font-black text-green-700">{trip.totalRevenue} جنيه</p>
                         <button
                           type="button"
                           onClick={() => deleteReturnTrip(trip.id)}
-                          className="rounded-lg bg-red-50 px-3 py-2 text-sm font-bold text-red-600 hover:bg-red-100"
+                          disabled={saving}
+                          className="rounded-lg bg-red-50 px-3 py-2 text-sm font-bold text-red-600 hover:bg-red-100 disabled:opacity-60"
                         >
                           حذف
                         </button>
@@ -726,14 +788,8 @@ export default function AssistantPage() {
                 </div>
               )}
             </div>
-
-            <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-800">
-              تنبيه: بيانات رحلات العودة محفوظة محليًا على هذا الجهاز والمتصفح فقط،
-              ولن تظهر للمدير أو تنتقل إلى جهاز آخر لأن هذا الجزء غير مربوط بالباك إند.
-            </p>
           </section>
         )}
-
         {activeView === "regular" && (
           <>
         {/* بيانات الأتوبيس */}
@@ -943,6 +999,9 @@ export default function AssistantPage() {
           )}
         </section>
 
+          </>
+        )}
+        {/* مصروفات اليوم وكشف نهاية اليوم: ظاهرين في التبويبين */}
         {/* قسم مصروفات المشرف */}
         <section className="mb-6 rounded-3xl bg-white p-5 shadow-sm md:p-8">
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -965,7 +1024,7 @@ export default function AssistantPage() {
             <div className="rounded-2xl bg-green-50 p-5">
               <p className="text-sm text-slate-500">إيرادات اليوم</p>
               <p className="mt-2 text-2xl font-black text-green-700">
-                {todayRevenue} جنيه
+                {dayRevenue} جنيه
               </p>
             </div>
 
@@ -1120,10 +1179,14 @@ export default function AssistantPage() {
                 <span className="text-slate-300">إجمالي الركاب</span>
                 <strong>{todayPassengers}</strong>
               </div>
+              <div className="flex justify-between">
+                <span className="text-slate-300">عودة فقط (طالب)</span>
+                <strong>{todayReturnPassengers}</strong>
+              </div>
 
               <div className="flex justify-between">
                 <span className="text-slate-300">الإيرادات</span>
-                <strong>{todayRevenue} جنيه</strong>
+                <strong>{dayRevenue} جنيه</strong>
               </div>
 
               <div className="flex justify-between">
@@ -1156,8 +1219,6 @@ export default function AssistantPage() {
             )}
           </div>
         </section>
-          </>
-        )}
 
         <p className="mt-6 text-center text-xs text-slate-400">
           نظام إدارة نقل الطلاب © 2027

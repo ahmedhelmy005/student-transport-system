@@ -19,6 +19,15 @@ type DatedTripReport = TripReport & {
   dateKey: string;
   reportIndex: number;
 };
+// رحلة عودة راجعة من GET /api/return-trips
+type ReturnTripReport = {
+  id: string;
+  supervisorName: string;
+  bus: string;
+  paidPassengers: number;
+  totalRevenue: number;
+  tripDate: string;
+};
 // بيكلم الـ API. لو النت فصل أو السيرفر رد بخطأ (مثلاً Neon كان نايم)
 // بيحاول مرة تانية.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -108,13 +117,17 @@ type DaySummary = {
   roundTrip: number;
   subscribers: number;
   passengers: number;
-  revenue: number;
+  returnTrips: number;
+  returnPassengers: number; // طلاب العودة فقط
+  returnRevenue: number;
+  revenue: number; // إجمالي التحصيل (العادية + العودة)
 };
 type StatsTotals = {
   oneWay: number;
   roundTrip: number;
   subscribers: number;
   trips: number;
+  returnPassengers: number;
 };
 function sumDays(days: DaySummary[]): StatsTotals {
   return days.reduce<StatsTotals>(
@@ -123,8 +136,9 @@ function sumDays(days: DaySummary[]): StatsTotals {
       roundTrip: acc.roundTrip + day.roundTrip,
       subscribers: acc.subscribers + day.subscribers,
       trips: acc.trips + day.trips,
+      returnPassengers: acc.returnPassengers + day.returnPassengers,
     }),
-    { oneWay: 0, roundTrip: 0, subscribers: 0, trips: 0 }
+    { oneWay: 0, roundTrip: 0, subscribers: 0, trips: 0, returnPassengers: 0 }
   );
 }
 function StatCard({
@@ -158,6 +172,7 @@ export default function OwnerDashboard() {
   const [error, setError] = useState("");
   // إجماليات الكروت اللي فوق (من /api/revenue) والشهر المختار ليها
   const [days, setDays] = useState<DaySummary[]>([]);
+  const [savedReturns, setSavedReturns] = useState<ReturnTripReport[]>([]);
   const [statsMonth, setStatsMonth] = useState("all");
   // الافتراضي: عرض جميع الأيام
   const [reportPeriod, setReportPeriod] = useState<"today" | "all">(
@@ -173,13 +188,15 @@ export default function OwnerDashboard() {
       const now = new Date();
       const from = new Date(now);
       from.setDate(from.getDate() - (DAYS_BACK - 1));
-      const [tripsData, revenueData] = await Promise.all([
+      const [tripsData, revenueData, returnData] = await Promise.all([
         request(`/api/trips?from=${toDateKey(from)}`),
         request("/api/revenue"),
+        request(`/api/return-trips?from=${toDateKey(from)}`),
       ]);
       setTodayKey(toDateKey(now));
       setSavedReports(tripsData.trips ?? []);
       setDays(revenueData.days ?? []);
+      setSavedReturns(returnData.returnTrips ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "حصلت مشكلة، حاول تاني");
     } finally {
@@ -246,6 +263,18 @@ export default function OwnerDashboard() {
     todayKey,
     searchTerm,
   ]);
+  // رحلات العودة بنفس فلتر الفترة والبحث
+  const filteredReturns = useMemo(() => {
+    const search = searchTerm.trim().toLowerCase();
+    return savedReturns.filter((item) => {
+      if (reportPeriod === "today" && item.tripDate !== todayKey) return false;
+      if (!search) return true;
+      return (
+        String(item.bus || "").toLowerCase().includes(search) ||
+        String(item.supervisorName || "").toLowerCase().includes(search)
+      );
+    });
+  }, [savedReturns, reportPeriod, todayKey, searchTerm]);
   // تجميع التقارير حسب اليوم ثم حسب الساعة
   const dailyReports = useMemo(() => {
     const grouped = new Map<string, DatedTripReport[]>();
@@ -254,6 +283,10 @@ export default function OwnerDashboard() {
       const existing = grouped.get(dateKey) || [];
       existing.push(report);
       grouped.set(dateKey, existing);
+    });
+    // يوم فيه رحلات عودة بس لازم يظهر برضه
+    filteredReturns.forEach((item) => {
+      if (!grouped.has(item.tripDate)) grouped.set(item.tripDate, []);
     });
     return Array.from(grouped.entries())
       .map(([dateKey, reports]) => {
@@ -296,12 +329,27 @@ export default function OwnerDashboard() {
           (sum, report) => sum + Number(report.subscribers || 0),
           0
         );
+        // رحلات العودة في اليوم ده (أرقام بس)
+        const dayReturns = filteredReturns.filter(
+          (item) => item.tripDate === dateKey
+        );
+        const returnPassengers = dayReturns.reduce(
+          (sum, item) => sum + Number(item.paidPassengers || 0),
+          0
+        );
+        const returnRevenue = dayReturns.reduce(
+          (sum, item) => sum + Number(item.totalRevenue || 0),
+          0
+        );
         return {
           dateKey,
           reports,
           timeGroups: groupedTimes,
           trips: reports.length,
-          revenue,
+          // إجمالي التحصيل = العادية + العودة
+          revenue: revenue + returnRevenue,
+          returnPassengers,
+          returnRevenue,
           passengers,
           oneWay,
           roundTrip,
@@ -313,13 +361,17 @@ export default function OwnerDashboard() {
         if (b.dateKey === "غير محدد") return -1;
         return b.dateKey.localeCompare(a.dateKey);
       });
-  }, [filteredReports]);
+  }, [filteredReports, filteredReturns]);
   // إجماليات التقارير المعروضة
-  const reportsRevenue = filteredReports.reduce(
-    (sum, report) =>
-      sum + Number(report.totalRevenue || 0),
-    0
-  );
+  const reportsRevenue =
+    filteredReports.reduce(
+      (sum, report) => sum + Number(report.totalRevenue || 0),
+      0
+    ) +
+    filteredReturns.reduce(
+      (sum, item) => sum + Number(item.totalRevenue || 0),
+      0
+    );
  
   // فتح وإغلاق يوم معين
   const toggleDay = (dateKey: string) => {
@@ -399,7 +451,7 @@ export default function OwnerDashboard() {
                 onChange={(event) => setStatsMonth(event.target.value)}
                 className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-blue-500"
               >
-                <option value="all">كل الأيام</option>
+                <option value="all">كل الشهور</option>
                 {availableMonths.map((month) => (
                   <option key={month} value={month}>
                     {month}
@@ -407,7 +459,7 @@ export default function OwnerDashboard() {
                 ))}
               </select>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
               <StatCard
                 title="ذهاب فقط"
                 value={statsTotals.oneWay.toLocaleString("ar-EG")}
@@ -431,6 +483,12 @@ export default function OwnerDashboard() {
                 value={statsTotals.trips.toLocaleString("ar-EG")}
                 subtitle={`إجمالي عدد الرحلات · ${statsPeriodLabel}`}
                 icon="🚌"
+              />
+              <StatCard
+                title="عودة فقط"
+                value={statsTotals.returnPassengers.toLocaleString("ar-EG")}
+                subtitle={`إجمالي طلاب العودة فقط · ${statsPeriodLabel}`}
+                icon="↩️"
               />
             </div>
           </section>
@@ -589,7 +647,7 @@ export default function OwnerDashboard() {
                         {isDayExpanded && (
                           <div className="space-y-5 p-4 md:p-5">
                             {/* Daily Summary */}
-                            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
                               <div className="rounded-xl bg-slate-50 p-3">
                                 <p className="text-xs text-slate-500">
                                   عدد الرحلات
@@ -622,7 +680,14 @@ export default function OwnerDashboard() {
                                   {day.subscribers}
                                 </p>
                               </div>
-                              {/* عملنا تعديل هنا شيلت اجمالي الطلاب ********************************************5 55*/}
+                              <div className="rounded-xl bg-slate-50 p-3">
+                                <p className="text-xs text-slate-500">
+                                  عودة فقط
+                                </p>
+                                <p className="mt-2 text-xl font-black">
+                                  {day.returnPassengers}
+                                </p>
+                              </div>
                             </div>
                             {/* Group Reports By Time */}
                             {day.timeGroups.map((group) => (
@@ -856,7 +921,15 @@ export default function OwnerDashboard() {
                                   اشتراكات:{" "}
                                   <strong>{day.subscribers}</strong>
                                 </p>
-                                {/* حذفنا اجمالي الطلاب هنا ********************************************* */}
+                              </div>
+                              <div className="mt-3">
+                                <p className="text-sm">
+                                  عودة فقط:{" "}
+                                  <strong>{day.returnPassengers}</strong>
+                                </p>
+                                <p className="mt-1 text-xs font-light text-slate-500">
+                                  جابت {formatMoney(day.returnRevenue)}
+                                </p>
                               </div>
                               <div className="mt-3 border-t border-blue-200 pt-3">
                                 <p className="font-black text-green-700">

@@ -6,10 +6,12 @@ import { requireRole } from "@/lib/auth";
 function toResponse(setting: {
   oneWayPrice: { toString(): string };
   roundTripPrice: { toString(): string };
+  returnPrice: { toString(): string };
 }) {
   return {
     oneWayPrice: Number(setting.oneWayPrice),
     roundTripPrice: Number(setting.roundTripPrice),
+    returnPrice: Number(setting.returnPrice),
   };
 }
 
@@ -32,6 +34,7 @@ const updateSchema = z
   .object({
     oneWayPrice: z.number().positive().max(100000).optional(),
     roundTripPrice: z.number().positive().max(100000).optional(),
+    returnPrice: z.number().positive().max(100000).optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: "مفيش حاجة تتعدّل",
@@ -60,7 +63,7 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const { oneWayPrice, roundTripPrice } = parsed.data;
+  const { oneWayPrice, roundTripPrice, returnPrice } = parsed.data;
 
   // تقريب لأقرب قرش (خانتين عشريتين)
   const round = (value: number) => Math.round(value * 100) / 100;
@@ -73,6 +76,7 @@ export async function PATCH(request: Request) {
         ...(roundTripPrice !== undefined && {
           roundTripPrice: round(roundTripPrice),
         }),
+        ...(returnPrice !== undefined && { returnPrice: round(returnPrice) }),
       },
       create: {
         id: 1,
@@ -80,6 +84,7 @@ export async function PATCH(request: Request) {
         ...(roundTripPrice !== undefined && {
           roundTripPrice: round(roundTripPrice),
         }),
+        ...(returnPrice !== undefined && { returnPrice: round(returnPrice) }),
       },
     });
 
