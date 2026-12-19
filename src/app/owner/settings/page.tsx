@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 type Prices = {
   oneWayPrice: number;
   roundTripPrice: number;
+  returnPrice: number;
 };
 
 // بيكلم الـ API. لو النت فصل أو السيرفر رد بخطأ (مثلاً Neon كان نايم)
@@ -65,6 +66,7 @@ export default function PricesPage() {
   const [saved, setSaved] = useState<Prices | null>(null);
   const [oneWay, setOneWay] = useState("");
   const [roundTrip, setRoundTrip] = useState("");
+  const [returnPrice, setReturnPrice] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -80,6 +82,7 @@ export default function PricesPage() {
       setSaved(data);
       setOneWay(String(data.oneWayPrice));
       setRoundTrip(String(data.roundTripPrice));
+      setReturnPrice(String(data.returnPrice));
     } catch (err) {
       setError(err instanceof Error ? err.message : "حصلت مشكلة، حاول تاني");
     } finally {
@@ -94,13 +97,16 @@ export default function PricesPage() {
 
   const oneWayValue = parsePrice(oneWay);
   const roundTripValue = parsePrice(roundTrip);
-  const isValid = oneWayValue !== null && roundTripValue !== null;
+  const returnValue = parsePrice(returnPrice);
+  const isValid =
+    oneWayValue !== null && roundTripValue !== null && returnValue !== null;
 
   const hasChanges =
     saved !== null &&
     isValid &&
     (oneWayValue !== saved.oneWayPrice ||
-      roundTripValue !== saved.roundTripPrice);
+      roundTripValue !== saved.roundTripPrice ||
+      returnValue !== saved.returnPrice);
 
   async function handleSave() {
     if (!isValid || !hasChanges || saving) return;
@@ -116,12 +122,14 @@ export default function PricesPage() {
         body: JSON.stringify({
           oneWayPrice: oneWayValue,
           roundTripPrice: roundTripValue,
+          returnPrice: returnValue,
         }),
       });
 
       setSaved(data);
       setOneWay(String(data.oneWayPrice));
       setRoundTrip(String(data.roundTripPrice));
+      setReturnPrice(String(data.returnPrice));
       setSuccess("تم حفظ الأسعار. هتسري على الرحلات الجديدة بس.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "حصلت مشكلة، حاول تاني");
@@ -167,7 +175,7 @@ export default function PricesPage() {
               التسجيل، فالأيام القديمة وإيراداتها مش هتتغيّر.
             </div>
 
-            <div className="grid gap-5 sm:grid-cols-2">
+            <div className="grid gap-5 sm:grid-cols-3">
               <div>
                 <label
                   htmlFor="oneWayPrice"
@@ -215,6 +223,31 @@ export default function PricesPage() {
 
                 <p className="mt-2 text-xs text-slate-400">
                   الحالي: {formatMoney(saved.roundTripPrice)}
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="returnPrice"
+                  className="mb-2 block text-sm font-semibold text-slate-600"
+                >
+                  تذكرة عودة فقط
+                </label>
+
+                <input
+                  id="returnPrice"
+                  type="text"
+                  inputMode="decimal"
+                  value={returnPrice}
+                  onChange={(event) => {
+                    setReturnPrice(event.target.value);
+                    setSuccess("");
+                  }}
+                  className={inputClass}
+                />
+
+                <p className="mt-2 text-xs text-slate-400">
+                  الحالي: {formatMoney(saved.returnPrice)}
                 </p>
               </div>
             </div>

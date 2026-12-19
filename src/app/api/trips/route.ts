@@ -10,56 +10,70 @@ const dateKey = z
     message: "تاريخ غير صالح",
   });
 
-// الـ id والتاريخ بيتولدوا على موبايل المشرف (عشان منع التكرار).
-// السعر والإيراد مش بيتبعتوا، السيرفر هو اللي بيحسبهم.
+const count = z.number().int().min(0).max(1000);
+
+// الـ id والتاريخ بيتولدوا على موبايل المشرف (عشان الـ offline ومنع التكرار).
+// الإيراد وإجمالي الركاب مش بيتبعتوا، السيرفر هو اللي بيحسبهم.
 const createSchema = z.object({
   id: z.string().uuid(),
-  bus: z.string().trim().min(1, "اكتب رقم أو اسم الأتوبيس").max(50),
-  paidPassengers: z
-    .number()
-    .int("عدد الطلاب لازم يكون رقم صحيح")
-    .min(1, "عدد الطلاب لازم يكون أكبر من صفر")
-    .max(1000),
+  bus: z.string().trim().min(1).max(50),
+  time: z.string().trim().min(1).max(30),
+  oneWay: count,
+  roundTrip: count,
+  subscribers: count,
+  notes: z.string().trim().max(500).default(""),
   tripDate: dateKey,
   createdAt: z.string().datetime(),
 });
 
-const returnTripSelect = {
+const tripSelect = {
   id: true,
   supervisorId: true,
   supervisor: { select: { name: true } },
   bus: true,
-  paidPassengers: true,
-  returnPriceAtTime: true,
+  time: true,
+  oneWay: true,
+  roundTrip: true,
+  subscribers: true,
+  totalPassengers: true,
   totalRevenue: true,
+  notes: true,
   tripDate: true,
   createdAt: true,
   syncedAt: true,
 } as const;
 
-type ReturnTripRow = {
+type TripRow = {
   id: string;
   supervisorId: string;
   supervisor: { name: string };
   bus: string;
-  paidPassengers: number;
-  returnPriceAtTime: { toString(): string };
+  time: string;
+  oneWay: number;
+  roundTrip: number;
+  subscribers: number;
+  totalPassengers: number;
   totalRevenue: { toString(): string };
+  notes: string;
   tripDate: Date;
   createdAt: Date;
   syncedAt: Date;
 };
 
 // بنحوّل الـ Decimal لرقم عادي والتواريخ لنص
-function serialize(trip: ReturnTripRow) {
+function serialize(trip: TripRow) {
   return {
     id: trip.id,
     supervisorId: trip.supervisorId,
     supervisorName: trip.supervisor.name,
     bus: trip.bus,
-    paidPassengers: trip.paidPassengers,
-    returnPrice: Number(trip.returnPriceAtTime),
+    time: trip.time,
+    oneWay: trip.oneWay,
+    roundTrip: trip.roundTrip,
+    subscribers: trip.subscribers,
+    totalPassengers: trip.totalPassengers,
     totalRevenue: Number(trip.totalRevenue),
+    notes: trip.notes,
     tripDate: trip.tripDate.toISOString().slice(0, 10),
     createdAt: trip.createdAt.toISOString(),
     syncedAt: trip.syncedAt.toISOString(),
@@ -68,12 +82,13 @@ function serialize(trip: ReturnTripRow) {
 
 const startOf = (key: string) => new Date(`${key}T00:00:00.000Z`);
 
-// POST: تسجيل رحلة عودة (للمشرف بس)
+// POST: تسجيل رحلة (للمشرف بس)
 export async function POST(request: Request) {
   const auth = await requireRole("SUPERVISOR");
   if (auth.error) return auth.error;
 
   let body: unknown;
+
   try {
     body = await request.json();
   } catch {
@@ -81,9 +96,10 @@ export async function POST(request: Request) {
   }
 
   const parsed = createSchema.safeParse(body);
+
   if (!parsed.success) {
     return Response.json(
-      { error: parsed.error.issues[0]?.message ?? "راجع بيانات رحلة العودة" },
+      { error: parsed.error.issues[0]?.message ?? "راجع بيانات الرحلة" },
       { status: 400 }
     );
   }
@@ -97,14 +113,17 @@ export async function POST(request: Request) {
     .slice(0, 10);
 
   if (data.tripDate > tomorrow) {
-    return Response.json({ error: "تاريخ الرحلة في المستقبل" }, { status: 400 });
+    return Response.json(
+      { error: "تاريخ الرحلة في المستقبل" },
+      { status: 400 }
+    );
   }
 
   // لو نفس الرحلة اتبعتت قبل كده (إعادة إرسال)، نرجّعها من غير ما نكررها
   async function findExisting() {
-    const existing = await prisma.returnTrip.findUnique({
+    const existing = await prisma.trip.findUnique({
       where: { id: data.id },
-      select: returnTripSelect,
+      select: tripSelect,
     });
 
     if (!existing) return null;
@@ -113,44 +132,56 @@ export async function POST(request: Request) {
       return Response.json({ error: "المعرّف مستخدم بالفعل" }, { status: 409 });
     }
 
-    return Response.json({ returnTrip: serialize(existing), duplicate: true });
+    return Response.json({ trip: serialize(existing), duplicate: true });
   }
 
   const existing = await findExisting();
   if (existing) return existing;
 
   try {
-    // سعر العودة الحالي، والإيراد بيتحسب هنا في السيرفر
+    // الأسعار الحالية، والإيراد بيتحسب هنا في السيرفر
     const settings = await prisma.setting.upsert({
       where: { id: 1 },
       update: {},
       create: { id: 1 },
     });
 
-    const returnPrice = Number(settings.returnPrice);
+    const oneWayPrice = Number(settings.oneWayPrice);
+    const roundTripPrice = Number(settings.roundTripPrice);
+
     const totalRevenue =
-      Math.round(data.paidPassengers * returnPrice * 100) / 100;
+      Math.round(
+        (data.oneWay * oneWayPrice + data.roundTrip * roundTripPrice) * 100
+      ) / 100;
+
+    const totalPassengers = data.oneWay + data.roundTrip + data.subscribers;
 
     // وقت التسجيل مش بيتأخر عن وقت السيرفر
     const createdAt = new Date(
       Math.min(new Date(data.createdAt).getTime(), Date.now())
     );
 
-    const returnTrip = await prisma.returnTrip.create({
+    const trip = await prisma.trip.create({
       data: {
         id: data.id,
         supervisorId: userId,
         bus: data.bus,
-        paidPassengers: data.paidPassengers,
-        returnPriceAtTime: returnPrice,
+        time: data.time,
+        oneWay: data.oneWay,
+        roundTrip: data.roundTrip,
+        subscribers: data.subscribers,
+        oneWayPriceAtTime: oneWayPrice,
+        roundTripPriceAtTime: roundTripPrice,
         totalRevenue,
+        totalPassengers,
+        notes: data.notes,
         tripDate: startOf(data.tripDate),
         createdAt,
       },
-      select: returnTripSelect,
+      select: tripSelect,
     });
 
-    return Response.json({ returnTrip: serialize(returnTrip) }, { status: 201 });
+    return Response.json({ trip: serialize(trip) }, { status: 201 });
   } catch (error) {
     // طلبين بنفس الـ id وصلوا في نفس اللحظة
     if ((error as { code?: string }).code === "P2002") {
@@ -158,7 +189,7 @@ export async function POST(request: Request) {
       if (again) return again;
     }
 
-    console.error("create return trip failed:", error);
+    console.error("create trip failed:", error);
     return Response.json({ error: "حصلت مشكلة، حاول تاني" }, { status: 500 });
   }
 }
@@ -170,8 +201,8 @@ const querySchema = z.object({
   supervisorId: z.string().uuid().optional(),
 });
 
-// GET: رحلات العودة
-// المشرف: رحلاته هو بس. المدير: الكل (وممكن يفلتر).
+// GET: قايمة الرحلات
+// المشرف: رحلاته هو بس. المدير: كل الرحلات (وممكن يفلتر).
 // الفلاتر: ?date=YYYY-MM-DD أو ?from=...&to=... أو ?supervisorId=...
 export async function GET(request: Request) {
   const auth = await requireRole(["MANAGER", "SUPERVISOR"]);
@@ -191,9 +222,10 @@ export async function GET(request: Request) {
   }
 
   const { date, from, to, supervisorId } = parsed.data;
+
   const isManager = auth.user.role === "MANAGER";
 
-  const returnTrips = await prisma.returnTrip.findMany({
+  const trips = await prisma.trip.findMany({
     where: {
       // المشرف مبيشوفش غير رحلاته، حتى لو بعت supervisorId لمشرف تاني
       supervisorId: isManager ? supervisorId : auth.user.id,
@@ -208,10 +240,10 @@ export async function GET(request: Request) {
             }),
           }),
     },
-    select: returnTripSelect,
+    select: tripSelect,
     orderBy: { createdAt: "desc" },
     take: 500,
   });
 
-  return Response.json({ returnTrips: returnTrips.map(serialize) });
+  return Response.json({ trips: trips.map(serialize) });
 }
