@@ -70,7 +70,6 @@ export default function OwnerLayout({
               إدارة النقل
             </h1>
 
-            {/* زر إغلاق القائمة على الموبايل */}
             <button
               onClick={() => setSidebarOpen(false)}
               className="text-2xl text-white md:hidden"
