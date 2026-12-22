@@ -1180,7 +1180,7 @@ export default function AssistantPage() {
                 <strong>{todayPassengers}</strong>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-300">عودة فقط (طالب)</span>
+                <span className="text-slate-300">عودة فقط </span>
                 <strong>{todayReturnPassengers}</strong>
               </div>
 
